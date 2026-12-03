@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.57';
+        const APP_VERSION = 'v9.58';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -6006,6 +6006,11 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const raw2 = raw.trim().toUpperCase();
             // v9.55: escáner personal → "Z" + código + ID del escáner
             if (!_enEscanerPersonal && raw2.length >= 4 && raw2[0] === 'Z' && /[A-Z0-9]$/.test(raw2)) return handleScanPersonal_(raw2, silent);
+            // v9.58: código "L…" (forzar a Listo) leído con un escáner que antepone la letra de su
+            // estación — en Empaque "ELM%W300161" se iba a EMPAQUE en vez de Listo, y con el de
+            // estación L "LLM%W298311" perdía la M de muestra y salía "no encontrada".
+            const _mL = raw2.match(/^[A-Z](L(?:M%W|M)?\d{5,}.*)$/);
+            if (_mL) return forzarAListo_(_mL[1].slice(1), silent);
             // Cada escáner antepone la letra de SU estación a todo lo que lee (E en Empaque, L,
             // H…) — confirmado en el log de No encontrados 2026-10-28: OPCHUY llegaba como
             // "LOPCHUY". Los códigos genéricos (persona, máquina, reposición…) se reconocen con
