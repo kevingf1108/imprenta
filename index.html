@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.56';
+        const APP_VERSION = 'v9.57';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -5123,9 +5123,15 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const vencidas = esHoy ? orders.filter(o => !o._merged && o.fechaLimite && fechaCompromiso_(o) < fecha) : [];
 
             const listaParaSalir = o => o.etapa === 'empaque' || o.etapa === 'listo';
+            // v9.57: número de orden (5 dígitos del item), urgente y fecha de entrega
+            const numOrden_ = o => (String(o.grupoId || o.id || '').match(/\d{5}/) || [''])[0];
+            const fechaEnt_ = o => o.fechaLimite ? new Date(o.fechaLimite + 'T12:00:00').toLocaleDateString('es', { day: '2-digit', month: 'short' }) : '';
             const row = o => `<tr style="border-top:1px solid #1e293b">
         <td style="padding:8px;width:26px"><input type="checkbox" style="width:16px;height:16px"></td>
-        <td style="padding:8px;font-weight:700;color:#f1f5f9">${e(o.titulo || o.baseTitulo || o.id)}${o.urgente ? ' ⚡' : ''}${o._isMuestra ? ' 🔬' : ''}</td>
+        <td style="padding:8px;font-weight:800;color:#60a5fa;white-space:nowrap">${e(numOrden_(o))}</td>
+        <td style="padding:8px;font-weight:700;color:#f1f5f9">${e(o.titulo || o.baseTitulo || o.id)}${o._isMuestra ? ' 🔬' : ''}</td>
+        <td style="padding:8px;white-space:nowrap">${o.urgente ? '<span style="font-weight:800;color:#ef4444">⚡ URGENTE</span>' : '<span style="color:#475569">—</span>'}</td>
+        <td style="padding:8px;white-space:nowrap;color:${o.fechaLimite && o.fechaLimite < todayISO() ? '#ef4444' : '#cbd5e1'};font-weight:700">${e(fechaEnt_(o))}</td>
         <td style="padding:8px;color:#94a3b8">${e(o.cliente || '')}</td>
         <td style="padding:8px;text-align:right;color:#94a3b8">${o.cantidad || ''}</td>
         <td style="padding:8px;color:#64748b">${e(o.tipoEncuadernacion || '')}</td>
@@ -5141,7 +5147,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         ${items.length === 0 ? `<div style="color:#334155;font-size:12px;padding:8px 0">${vacio}</div>` : `
         <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
           <thead><tr style="color:#64748b;font-size:11px;text-align:left">
-            <th style="padding:6px 8px"></th><th style="padding:6px 8px">Orden</th><th style="padding:6px 8px">Cliente</th>
+            <th style="padding:6px 8px"></th><th style="padding:6px 8px"># Orden</th><th style="padding:6px 8px">Título</th><th style="padding:6px 8px">Urgente</th><th style="padding:6px 8px">Entrega</th><th style="padding:6px 8px">Cliente</th>
             <th style="padding:6px 8px;text-align:right">Cant.</th><th style="padding:6px 8px">Encuad.</th>
             <th style="padding:6px 8px;text-align:right">Etapa actual</th><th style="padding:6px 8px">Notas</th>
           </tr></thead>
