@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.66';
+        const APP_VERSION = 'v9.67';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -3959,7 +3959,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const btn = (d, l) => `<button onclick="setPrepDias_(${d})" style="padding:5px 11px;border-radius:8px;border:none;cursor:pointer;font-size:12px;font-weight:700;background:${_prepDias === d ? '#3b82f6' : '#1e293b'};color:${_prepDias === d ? '#fff' : '#94a3b8'}">${l}</button>`;
             return `<div style="padding:14px;max-width:1100px">
       <div style="font-size:18px;font-weight:800;color:#f1f5f9;margin-bottom:2px">🧩 Preprensa</div>
-      <div style="font-size:12px;color:#64748b;margin-bottom:14px">Con el escáner en modo Preprensa (código MQPREPRENSA), la I de la hoja de la orden empieza (otra I pausa / sigue) y la P termina. Para volver a imprimir: código MQIMPRESION.</div>
+      <div style="font-size:12px;color:#64748b;margin-bottom:14px">Con el escáner en modo Preprensa (código MQPREPRENSA): en producción la I empieza (otra I pausa / sigue) y la P termina; en muestra (un solo código) la 1ª lectura empieza y la 2ª termina. Para volver a imprimir: código MQIMPRESION.</div>
       <div style="font-size:14px;font-weight:800;color:#ef4444;margin-bottom:6px">⏱ Preparando ahorita (${enCurso.length})</div>
       ${enCurso.length ? `<table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:18px"><tr style="color:#64748b;font-size:10px">${th('Persona')}${th('Orden')}${th('Tipo')}${th('Título')}${th('Empezó')}${th('Lleva')}</tr>${filasCurso}</table>` : '<div style="color:#475569;font-size:12px;margin-bottom:18px">Nadie está preparando archivos ahorita.</div>'}
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px">
@@ -6267,7 +6267,8 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
 
             // ── 1a. v9.59: doble lectura — el mismo código del mismo escáner en menos de 3 s se
             // ignora (si no, una I leída dos veces empieza y pausa en el mismo segundo).
-            if ((isInicio || isPaso) && !silent) {
+            // v9.67: también los códigos de muestra (M%W…, un solo código sin I/P: cada lectura avanza)
+            if ((isInicio || isPaso || /\d{5}/.test(raw2)) && !silent) {
                 const dk = (_escId || '') + '|' + raw2, ahora = Date.now();
                 if (_ultLectura.k === dk && ahora - _ultLectura.t < 3000) { showScanFlash('🔁 Ya lo había leído', 'No se hizo nada', '#64748b'); return true; }
                 _ultLectura = { k: dk, t: ahora };
@@ -6306,7 +6307,11 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const prefix5 = digits6.slice(0, 5);
 
             // v9.62: escáner en modo Preprensa → solo mide preprensa (no mueve la orden)
-            if (_maquinaActual === 'Preprensa' && (isInicio || isPaso) && digits6.length >= 5) return preprensaScan_(digits6, scanMuestra, isInicio, silent);
+            // v9.67: la hoja de MUESTRA trae un solo código (M%W…, sin I/P) → 1ª lectura empieza, 2ª termina
+            if (_maquinaActual === 'Preprensa' && digits6.length >= 5) {
+                const empieza = isInicio || (!isPaso && !_scanTimers['PRE_' + (scanMuestra ? 'M' : '') + digits6 + sufEsc_()]);
+                return preprensaScan_(digits6, scanMuestra, empieza, silent);
+            }
 
             let matches;
             if (esGrupo && prefix5.length >= 5) {
