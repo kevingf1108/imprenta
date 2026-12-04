@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.69';
+        const APP_VERSION = 'v9.70';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -2414,8 +2414,12 @@
                         // v9.66: ronda nueva de muestra — solo cuentan los movimientos hechos DESPUÉS de
                         // que la fila entró a la hoja; sin ninguno, empieza en Impresión (la posición
                         // guardada y la etapa_actual de la hoja son de la ronda anterior).
-                        const mv = moveLog.find(m => m.ordId === o.id && m.ts > o._ingreso);
-                        const et = mv ? mv.to : 'impresion';
+                        // v9.70: si se restauró (♻️) después de entrar, cuentan los movimientos desde la
+                        // restauración y, sin ninguno, manda lo que diga la hoja (etapa_actual).
+                        const rTs = restauradas[o.grupoId || o.id] || 0;
+                        const desde = Math.max(o._ingreso, rTs);
+                        const mv = moveLog.find(m => m.ordId === o.id && m.ts > desde);
+                        const et = mv ? mv.to : (rTs > o._ingreso ? (o.etapa || 'impresion') : 'impresion');
                         result = { ...o, etapa: et };
                         if (!mv && etapaMap[o.id]) delete etapaMap[o.id];
                         if (mv) etapaMap[o.id] = et;
