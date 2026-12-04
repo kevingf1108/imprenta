@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.68';
+        const APP_VERSION = 'v9.69';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -1010,7 +1010,8 @@
         let maqEstado = {}, maqAsignada = {};
         // v9.55: escáneres personales (Zebra DS2278, uno por persona). escaneres/<ID> = { persona, ts }.
         let escaneres = {};
-        let preprensaLog = []; // v9.62: imprenta/preprensaLog (push) = { ts, ini, ord, muestra, titulo, persona, mins }
+        let preprensaLog = [];
+        let restauradas = {}; // v9.69: imprenta/restauradas/<grupoId> = ts — "♻️ Restaurar" ignora el historial anterior a ese momento // v9.62: imprenta/preprensaLog (push) = { ts, ini, ord, muestra, titulo, persona, mins }
         const IMP_STEPS = new Set(['iib', 'iic', 'ip']);
         const ESTADOS_MAQ = { mant: { label: 'En mantenimiento', icon: '🔧', color: '#f59e0b' }, fuera: { label: 'Fuera de servicio', icon: '🔴', color: '#ef4444' } };
         function maqFuera_(machId) { const st = maqEstado[machId]; return !!(st && ESTADOS_MAQ[st.estado]); }
@@ -1148,6 +1149,7 @@
                     escaneres = data.escaneres || {};
                     cargarTimers_(data.scanTimers, firstLoad);
                     preprensaLog = Object.values(data.preprensaLog || {}).filter(Boolean);
+                    restauradas = data.restauradas || {};
                     // Restaurar órdenes manuales (union_results) guardadas en Firebase
                     const rawMO = data.manualOrders;
                     if (rawMO) {
@@ -2371,7 +2373,9 @@
                 // filas que entraron en los últimos 14 días — si no, revivían 2das muestras viejas de
                 // oct/nov que se hicieron y nunca se limpiaron de la hoja.
                 const _rondaNueva = (o, ts) => !!(o._isMuestra && o._ingreso && ts && o._ingreso > ts && Date.now() - o._ingreso < 14 * 86400000);
-                const _yaTerminada = o => historial.some(h => h.id === o.id && !_rondaNueva(o, h.ts));
+                // v9.69: lo que se restauró a mano (♻️) ya no lo frena el historial de ANTES de restaurarlo
+                const _restTs = o => restauradas[o.grupoId || o.id] || 0;
+                const _yaTerminada = o => historial.some(h => h.id === o.id && !_rondaNueva(o, h.ts) && !(h.ts && h.ts <= _restTs(o)));
                 const _escondida = o => { const hg = hiddenGroups[o.grupoId || o.id]; return !!hg && !_rondaNueva(o, hg.ts); };
                 newOrders = newOrders.filter(o => !_escondida(o) && !_yaTerminada(o));
                 // v9.66: marcar las rondas nuevas (2da/3ra muestra con los mismos items) — su posición
@@ -5713,7 +5717,13 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         function closeSync() { showSync = false; render(); }
         // Deshace un eliminado por accidente — el siguiente sync la vuelve a traer de Sheets
         // como si nunca la hubieras borrado (no revive nada manual, solo destraba el filtro).
-        function restaurarOculta_(gid) { removeHiddenGroup_(gid); render(); showToast('♻️ Restaurada — aparecerá en el próximo sync'); }
+        function restaurarOculta_(gid) {
+            removeHiddenGroup_(gid);
+            // v9.69: antes solo quitaba hiddenGroups, pero el historial (llegó a Listo) la seguía escondiendo
+            restauradas[gid] = Date.now();
+            _ref.child('restauradas/' + gid).set(restauradas[gid]).catch(() => { });
+            render(); showToast('♻️ Restaurada — aparecerá en el próximo sync (si su fila está en Impresion org / Acabado org / M Imp)', 7000);
+        }
         function setAutoSync(v) {
             autoSync = v;
             if (_autoSyncInt) { clearInterval(_autoSyncInt); _autoSyncInt = null; }
