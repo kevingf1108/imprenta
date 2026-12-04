@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.65';
+        const APP_VERSION = 'v9.66';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -2374,6 +2374,9 @@
                 const _yaTerminada = o => historial.some(h => h.id === o.id && !_rondaNueva(o, h.ts));
                 const _escondida = o => { const hg = hiddenGroups[o.grupoId || o.id]; return !!hg && !_rondaNueva(o, hg.ts); };
                 newOrders = newOrders.filter(o => !_escondida(o) && !_yaTerminada(o));
+                // v9.66: marcar las rondas nuevas (2da/3ra muestra con los mismos items) — su posición
+                // guardada (etapaMap) es la de la ronda ANTERIOR y no se debe usar.
+                newOrders = newOrders.map(o => (o._isMuestra && o._ingreso && (historial.some(h => h.id === o.id) || hiddenGroups[o.grupoId || o.id])) ? { ...o, _ronda2: true } : o);
 
                 if (!respImp && !respAcab && !respMuestras) {
                     recordSyncFail_('sync completo: no conectó a ninguna hoja');
@@ -2403,6 +2406,16 @@
                     let result = o;
                     if (_legacyUnions.has(o.grupoId) && (o.tipo === 'int_sub' || o.tipo === 'port_sub')) {
                         result = { ...o, _merged: true, etapa: 'listo' };
+                    } else if (o._ronda2) {
+                        // v9.66: ronda nueva de muestra — solo cuentan los movimientos hechos DESPUÉS de
+                        // que la fila entró a la hoja; sin ninguno, empieza en Impresión (la posición
+                        // guardada y la etapa_actual de la hoja son de la ronda anterior).
+                        const mv = moveLog.find(m => m.ordId === o.id && m.ts > o._ingreso);
+                        const et = mv ? mv.to : 'impresion';
+                        result = { ...o, etapa: et };
+                        if (!mv && etapaMap[o.id]) delete etapaMap[o.id];
+                        if (mv) etapaMap[o.id] = et;
+                        if (o.etapa !== et) callScript(result, et, o.etapa);
                     } else if (o.etapa === 'listo' && etapaMap[o.id]) {
                         delete etapaMap[o.id]; result = o;
                     } else if (etapaMap[o.id] && o.etapa !== 'listo' && !o._listoInSheets) {
