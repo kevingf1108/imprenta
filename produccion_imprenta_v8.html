@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.60';
+        const APP_VERSION = 'v9.61';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -5811,6 +5811,9 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             'OPVERO': 'Vero', 'OPBELEM': 'Belem', 'OPGABRIEL': 'Gabriel', 'OPFATIMA': 'Fatima',
             'OPANDREA': 'Andrea', 'OPAISHA': 'Aisha', 'OPFERNANDA': 'Fernanda', 'OPMAYTE': 'Mayte',
             'OPFERNANDO': 'Fernando', 'OPMARIANA': 'Mariana',
+            // v9.61 (Kevin 2026-12-04): impresión y preprensa — Ella y Noriko hacen las dos
+            'OPHECTOR': 'Hector', 'OPELLA': 'Ella', 'OPNORIKO': 'Noriko', 'OPADOLFO': 'Adolfo', 'OPSARA': 'Sara',
+            'OPCESAR': 'Cesar', 'OPMICH': 'Mich',
         };
         let _maquinaActual = null, _personaActual = null;
         try {
