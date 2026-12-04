@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.61';
+        const APP_VERSION = 'v9.62';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -1010,6 +1010,7 @@
         let maqEstado = {}, maqAsignada = {};
         // v9.55: escáneres personales (Zebra DS2278, uno por persona). escaneres/<ID> = { persona, ts }.
         let escaneres = {};
+        let preprensaLog = []; // v9.62: imprenta/preprensaLog (push) = { ts, ini, ord, muestra, titulo, persona, mins }
         const IMP_STEPS = new Set(['iib', 'iic', 'ip']);
         const ESTADOS_MAQ = { mant: { label: 'En mantenimiento', icon: '🔧', color: '#f59e0b' }, fuera: { label: 'Fuera de servicio', icon: '🔴', color: '#ef4444' } };
         function maqFuera_(machId) { const st = maqEstado[machId]; return !!(st && ESTADOS_MAQ[st.estado]); }
@@ -1146,6 +1147,7 @@
                     maqAsignada = data.maqAsignada || {};
                     escaneres = data.escaneres || {};
                     cargarTimers_(data.scanTimers, firstLoad);
+                    preprensaLog = Object.values(data.preprensaLog || {}).filter(Boolean);
                     // Restaurar órdenes manuales (union_results) guardadas en Firebase
                     const rawMO = data.manualOrders;
                     if (rawMO) {
@@ -3849,7 +3851,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             kanban: boardHTML, muestras: muestrasHTML,
             pegado: () => etapaSolaHTML('acab_pg'), faltapg: () => faltanPorHTML('pg'), maquinas: maquinasEstadoHTML,
             imp_solo: soloImpresionHTML, imp_hoy: imprimirHoyHTML, acab_solo: soloAcabadosHTML,
-            urgentes: urgentesHTML, atrasadas: atrasadasHTML,
+            urgentes: urgentesHTML, atrasadas: atrasadasHTML, preprensa: preprensaHTML,
         };
         // Barra de filtros arriba del Tablero — mismo patrón que el filtro de fase del Gantt en
         // TV (Todas/Impresión/Acabados/Empaque): un solo tablero, botones arriba para cambiar
@@ -3859,10 +3861,57 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 ['kanban', '📋', 'Todas'], ['imp_solo', '🖨️', 'Impresión'], ['imp_hoy', '📅', 'Imprimir hoy'], ['acab_solo', '✂️', 'Acabados'],
                 ['urgentes', '⚡', 'Urgentes'], ['muestras', '🔬', 'Muestras'], ['atrasadas', '🔴', 'Atrasadas'],
                 ['pegado', '🔥', 'Pegado'], ['faltapg', '⏳', 'Faltan por pegar'], ['maquinas', '🔧', 'Máquinas'],
+                ['preprensa', '🧩', 'Preprensa'],
             ];
             return `<div style="display:flex;gap:5px;flex-wrap:wrap;padding:10px 14px 0">
     ${opts.map(([v, ic, l]) => `<button onclick="setV('${v}')" style="padding:6px 13px;border-radius:8px;border:none;cursor:pointer;font-size:12px;font-weight:700;background:${V === v ? '#3b82f6' : '#1e293b'};color:${V === v ? '#fff' : '#94a3b8'};white-space:nowrap">${ic} ${l}</button>`).join('')}
   </div>`;
+        }
+        // v9.62: vista Preprensa — quién está preparando qué ahorita, y qué órdenes hizo cada quien y
+        // cuánto tardó (muestra o producción). Solo informa; no mueve nada del tablero.
+        let _prepDias = 1;
+        function setPrepDias_(d) { _prepDias = d; render(); }
+        function preprensaHTML() {
+            const ahora = Date.now();
+            const hhmm = t => t ? new Date(t).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' }) : '—';
+            const tipo = m => m ? '<span style="color:#c084fc">🔬 Muestra</span>' : '<span style="color:#60a5fa">📦 Producción</span>';
+            const enCurso = Object.values(_scanTimers).filter(v => v && v.pre).sort((a, b) => (a.ini || 0) - (b.ini || 0));
+            const filasCurso = enCurso.map(v => {
+                const ms = v.paused ? v.acc : v.acc + (ahora - v.start);
+                return `<tr style="border-top:1px solid #1e293b">
+          <td style="padding:6px 8px;color:#e2e8f0;font-weight:700">${e(v.persona || '(sin persona)')}</td>
+          <td style="padding:6px 8px;color:#f1f5f9;font-weight:700">${e(v.ord)}</td><td style="padding:6px 8px">${tipo(v.muestra)}</td>
+          <td style="padding:6px 8px;color:#cbd5e1;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${e(v.titulo || '—')}</td>
+          <td style="padding:6px 8px;color:#94a3b8">${hhmm(v.ini)}</td>
+          <td style="padding:6px 8px;font-weight:700;color:${v.paused ? '#f59e0b' : '#ef4444'}">${v.paused ? '⏸ ' : '⏱ '}${mStr(ms / 60000)}</td></tr>`;
+            }).join('');
+            const desde = (() => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (_prepDias - 1)); return d.getTime(); })();
+            const hechos = preprensaLog.filter(r => r.ts >= desde).sort((a, b) => b.ts - a.ts);
+            const porPersona = {};
+            hechos.forEach(r => { const k = r.persona || '(sin persona)'; const p = porPersona[k] = porPersona[k] || { n: 0, mins: 0, conT: 0, mu: 0 }; p.n++; if (r.muestra) p.mu++; if (r.mins != null) { p.mins += r.mins; p.conT++; } });
+            const resumen = Object.entries(porPersona).sort((a, b) => b[1].n - a[1].n).map(([k, p]) => `<div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px 14px;min-width:150px">
+          <div style="font-weight:800;color:#e2e8f0">👤 ${e(k)}</div>
+          <div style="font-size:22px;font-weight:800;color:#38bdf8">${p.n} <span style="font-size:12px;color:#64748b">órdenes</span></div>
+          <div style="font-size:11px;color:#94a3b8">${p.mu} muestra · ${p.n - p.mu} producción</div>
+          <div style="font-size:11px;color:#94a3b8">Total ${mStr(p.mins)}${p.conT ? ' · prom. ' + mStr(p.mins / p.conT) : ''}</div></div>`).join('');
+            const filasHechos = hechos.map(r => `<tr style="border-top:1px solid #1e293b">
+          <td style="padding:6px 8px;color:#94a3b8;white-space:nowrap">${fDate(ymdLocal(new Date(r.ts)))} ${hhmm(r.ts)}</td>
+          <td style="padding:6px 8px;color:#e2e8f0;font-weight:700">${e(r.persona || '(sin persona)')}</td>
+          <td style="padding:6px 8px;color:#f1f5f9;font-weight:700">${e(r.ord)}</td><td style="padding:6px 8px">${tipo(r.muestra)}</td>
+          <td style="padding:6px 8px;color:#cbd5e1;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${e(r.titulo || '—')}</td>
+          <td style="padding:6px 8px;font-weight:700;color:${r.mins == null ? '#ef4444' : '#4ade80'}">${r.mins == null ? 'sin tiempo' : mStr(r.mins)}</td></tr>`).join('');
+            const th = l => `<th style="padding:4px 8px;text-align:left">${l}</th>`;
+            const btn = (d, l) => `<button onclick="setPrepDias_(${d})" style="padding:5px 11px;border-radius:8px;border:none;cursor:pointer;font-size:12px;font-weight:700;background:${_prepDias === d ? '#3b82f6' : '#1e293b'};color:${_prepDias === d ? '#fff' : '#94a3b8'}">${l}</button>`;
+            return `<div style="padding:14px;max-width:1100px">
+      <div style="font-size:18px;font-weight:800;color:#f1f5f9;margin-bottom:2px">🧩 Preprensa</div>
+      <div style="font-size:12px;color:#64748b;margin-bottom:14px">Con el escáner en modo Preprensa (código MQPREPRENSA), la I de la hoja de la orden empieza (otra I pausa / sigue) y la P termina. Para volver a imprimir: código MQIMPRESION.</div>
+      <div style="font-size:14px;font-weight:800;color:#ef4444;margin-bottom:6px">⏱ Preparando ahorita (${enCurso.length})</div>
+      ${enCurso.length ? `<table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:18px"><tr style="color:#64748b;font-size:10px">${th('Persona')}${th('Orden')}${th('Tipo')}${th('Título')}${th('Empezó')}${th('Lleva')}</tr>${filasCurso}</table>` : '<div style="color:#475569;font-size:12px;margin-bottom:18px">Nadie está preparando archivos ahorita.</div>'}
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+        <span style="font-size:14px;font-weight:800;color:#4ade80;margin-right:6px">✅ Terminadas</span>${btn(1, 'Hoy')}${btn(7, '7 días')}${btn(30, '30 días')}</div>
+      ${resumen ? `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px">${resumen}</div>` : ''}
+      ${hechos.length ? `<table style="width:100%;border-collapse:collapse;font-size:12px"><tr style="color:#64748b;font-size:10px">${th('Terminó')}${th('Persona')}${th('Orden')}${th('Tipo')}${th('Título')}${th('Tiempo')}</tr>${filasHechos}</table>` : '<div style="color:#475569;font-size:12px">Todavía no hay preprensa terminada en este periodo.</div>'}
+    </div>`;
         }
         function tableroConFiltroHTML() { return tableroFiltroBarHTML() + (BOARD_VIEWS[V] ? BOARD_VIEWS[V]() : boardHTML()); }
         // ── Ventana de aviso (v9.43) ─────────────────────────────────────────────────────
@@ -5803,6 +5852,10 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             'MQCORNA': 'Corner rounder automática', 'MQCORNM': 'Corner rounder manual',
             'MQVULCAN': 'Vulcan',
             'MQWIRE1': 'Cerradora wire-o 1', 'MQWIRE2': 'Cerradora wire-o 2',
+            // v9.62: "modos" para quien hace preprensa (Cesar, Mich; Ella y Noriko hacen las dos):
+            // con el escáner en Preprensa, la I/P de la hoja de Docket registra preprensa (no mueve
+            // la orden); MQIMPRESION quita el modo y la impresora se toma sola de la orden.
+            'MQPREPRENSA': 'Preprensa', 'MQIMPRESION': 'Impresión',
         };
         // Códigos viejos que pudieron quedar impresos (v9.48–v9.49) → la máquina real
         const MACHINE_SCAN_ALIAS = { 'MQPONCH3H1': 'Perforadora de hoyos manual 1', 'MQPONCH3H2': 'Perforadora de hoyos manual 2', 'MQPONCHMAN': 'Perforadora de hoyos manual 1' };
@@ -5827,6 +5880,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             } catch { }
         }
         function activarMaquina_(nombre, silent) {
+            if (nombre === 'Impresión') nombre = null; // v9.62
             _maquinaActual = nombre; saveContexto_(); render();
             if (!silent) { showToast('🏭 Máquina activa: ' + nombre, 4000); showScanFlash('🏭 ' + nombre, '✅ Máquina lista' + (_personaActual ? ' · ' + _personaActual : ''), '#a855f7'); }
             return true;
@@ -5861,6 +5915,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             }
         }
         function setMaqEscaner_(id, maq) {
+            if (maq === 'Impresión') maq = null; // v9.62: modo impresión = sin máquina fija (la impresora sale de la orden)
             const dia = ymdLocal(new Date());
             escaneres[id] = { ...(escaneres[id] || {}), maquina: maq, maqDia: dia };
             _ref.child('escaneres/' + id).update({ maquina: maq, maqDia: dia }).catch(() => { });
@@ -6045,6 +6100,48 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             return true;
         }
 
+        // v9.62: impresora de una orden sin escanear nada — la que fijó la compu de impresión,
+        // la de la orden, o a la que la mandó el motor (mismo orden que el filtro 🖨️ Impresión).
+        function impresoraDe_(o) {
+            try {
+                const id = maqFijadaDe_(o) || (o.maquina && o.maquina !== 'auto' ? o.maquina : null)
+                    || ((impPorMaquina_().porOrden[o.id] || {}).machId);
+                const m = MAQUINAS.find(x => x.id === id);
+                return m ? m.label : (id || null);
+            } catch { return null; }
+        }
+        // v9.62: escáner en modo Preprensa — la I/P de la hoja de Docket (muestra o producción) solo
+        // mide tiempo y quién la hizo; la orden NO se mueve en el tablero. Funciona aunque la orden
+        // todavía no esté en el tablero.
+        function preprensaScan_(digits, muestra, isInicio, silent) {
+            const o = orders.find(x => !x._merged && (muestra ? !!x._isMuestra : !x._isMuestra) &&
+                (x.id.replace(/\D/g, '') === digits || (x.grupoId && x.grupoId.toString().replace(/\D/g, '') === digits)));
+            const ordTxt = (muestra ? 'M' : '') + digits;
+            const titulo = o ? (o.titulo || o.baseTitulo || '') : '';
+            const key = 'PRE_' + ordTxt + sufEsc_();
+            const ex = _scanTimers[key];
+            const nom = titulo ? titulo.substring(0, 22) : ordTxt;
+            if (isInicio) {
+                let lbl, col;
+                if (!ex) { setTimer_(key, { start: Date.now(), ini: Date.now(), acc: 0, paused: false, persona: _personaActual, esc: _escId || null, pre: true, ord: ordTxt, muestra: !!muestra, titulo }); lbl = '🧩 Preprensa: iniciando'; col = '#60a5fa'; }
+                else if (!ex.paused) { setTimer_(key, { ...ex, start: null, acc: ex.acc + (Date.now() - ex.start), paused: true }); lbl = '⏸ Preprensa pausada'; col = '#f59e0b'; }
+                else { setTimer_(key, { ...ex, start: Date.now(), paused: false }); lbl = '▶ Preprensa continúa'; col = '#4ade80'; }
+                render();
+                if (!silent) { showToast(lbl + ' — ' + ordTxt + (titulo ? ' · ' + titulo.substring(0, 30) : '') + (_personaActual ? ' · 👤 ' + _personaActual : ''), 5000); showScanFlash(nom, lbl, col); }
+                return true;
+            }
+            const mins = ex ? Math.round((ex.paused ? ex.acc : ex.acc + (Date.now() - ex.start)) / 60000) : null;
+            const reg = { ts: Date.now(), ini: ex ? (ex.ini || ex.start || null) : null, ord: ordTxt, muestra: !!muestra, titulo, persona: (ex && ex.persona) || _personaActual || null, mins };
+            preprensaLog.push(reg);
+            _ref.child('preprensaLog').push(reg).catch(() => { });
+            if (ex) setTimer_(key, null);
+            render();
+            if (!silent) {
+                if (ex) { showToast('✅ Preprensa terminada — ' + ordTxt + ' · ' + mStr(mins) + (reg.persona ? ' · 👤 ' + reg.persona : ''), 5000); showScanFlash(nom, '✅ Preprensa lista · ' + mStr(mins), '#4ade80'); }
+                else { showToast('⚠️ Preprensa de ' + ordTxt + ' registrada SIN tiempo — faltó escanear la I al empezar', 7000); showScanFlash(nom, '⚠️ Preprensa sin tiempo (faltó la I)', '#ef4444'); }
+            }
+            return true;
+        }
         let _ultLectura = { k: '', t: 0 };   // v9.59: anti doble lectura
         let _forzarPasa = { k: '', t: 0 };   // v9.59: segunda P = pasar aunque otro siga trabajando
         const sufEsc_ = () => _escId ? '~' + _escId : '';
@@ -6153,6 +6250,9 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const digits6 = _allNums.slice(0, 7);
             const prefix5 = digits6.slice(0, 5);
 
+            // v9.62: escáner en modo Preprensa → solo mide preprensa (no mueve la orden)
+            if (_maquinaActual === 'Preprensa' && (isInicio || isPaso) && digits6.length >= 5) return preprensaScan_(digits6, scanMuestra, isInicio, silent);
+
             let matches;
             if (esGrupo && prefix5.length >= 5) {
                 // Pasos de unión: busca todo el grupo por primeros 5 dígitos
@@ -6226,7 +6326,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                         // Primera vez: inicia timer y mueve a la etapa
                         // Máquina/persona activas al INICIAR — son las que de verdad hicieron el
                         // trabajo (si alguien cambia de contexto antes del "Pasa", no se pierde).
-                        setTimer_(timerKey, { start: Date.now(), acc: 0, paused: false, maquinaFisica: _maquinaActual, persona: _personaActual, esc: _escId || null });
+                        setTimer_(timerKey, { start: Date.now(), acc: 0, paused: false, maquinaFisica: _maquinaActual || (_etapaIni === 'impresion' ? impresoraDe_(o) : null), persona: _personaActual, esc: _escId || null });
                         if (proc && proc.etapa) {
                             const idx = orders.findIndex(x => x.id === o.id);
                             orders[idx] = { ...orders[idx], etapa: proc.etapa };
