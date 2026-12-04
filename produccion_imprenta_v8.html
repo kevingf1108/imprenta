@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.64';
+        const APP_VERSION = 'v9.65';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -2367,8 +2367,13 @@
                 // v9.64: una muestra que ENTRÓ a la hoja después de que su número llegó a Listo es otra
                 // ronda (2da/3ra muestra con los mismos items) — esa sí se muestra. Si entró antes, es la
                 // misma fila de siempre y se sigue escondiendo (no resucitar lo ya terminado).
-                const _yaTerminada = o => historial.some(h => h.id === o.id && !(o._isMuestra && o._ingreso && h.ts && o._ingreso > h.ts));
-                newOrders = newOrders.filter(o => !hiddenGroups[o.grupoId || o.id] && !_yaTerminada(o));
+                // v9.65: aplica igual a hiddenGroups (pushHistorial también la esconde ahí) y solo para
+                // filas que entraron en los últimos 14 días — si no, revivían 2das muestras viejas de
+                // oct/nov que se hicieron y nunca se limpiaron de la hoja.
+                const _rondaNueva = (o, ts) => !!(o._isMuestra && o._ingreso && ts && o._ingreso > ts && Date.now() - o._ingreso < 14 * 86400000);
+                const _yaTerminada = o => historial.some(h => h.id === o.id && !_rondaNueva(o, h.ts));
+                const _escondida = o => { const hg = hiddenGroups[o.grupoId || o.id]; return !!hg && !_rondaNueva(o, hg.ts); };
+                newOrders = newOrders.filter(o => !_escondida(o) && !_yaTerminada(o));
 
                 if (!respImp && !respAcab && !respMuestras) {
                     recordSyncFail_('sync completo: no conectó a ninguna hoja');
