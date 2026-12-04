@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.63';
+        const APP_VERSION = 'v9.64';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -1912,6 +1912,19 @@
             return `${p[2]}-${p[1].padStart(2, '0')}-${p[0].padStart(2, '0')}`;
         }
         // MM/DD/YY o MM/DD/YYYY — para fechas escritas a mano en la hoja de Muestras
+        // v9.64: "Fecha ingreso" de M Imp ("12/04/26 11:49AM", o ISO si el Apps Script ya la convirtió) → ms
+        function parseIngreso_(s) {
+            s = String(s || '').trim();
+            if (!s) return 0;
+            let m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2}))?/);
+            if (m) return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)).getTime();
+            m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:\s+(\d{1,2}):(\d{2})\s*([AP]M)?)?/i);
+            if (!m) { const t = Date.parse(s); return isNaN(t) ? 0 : t; }
+            let hr = +(m[4] || 0); const ap = (m[6] || '').toUpperCase();
+            if (ap === 'PM' && hr < 12) hr += 12; if (ap === 'AM' && hr === 12) hr = 0;
+            const yr = m[3].length === 2 ? 2000 + +m[3] : +m[3];
+            return new Date(yr, +m[1] - 1, +m[2], hr, +(m[5] || 0)).getTime();
+        }
         function parseMDYDate(s) {
             if (!s) return '';
             if (_ISO_DATE.test(s)) return s;
@@ -2057,6 +2070,7 @@
             const statusRaw = col(row, 'etapa_actual', 'etapa actual', 'etapa').replace(/^M\s+/i, '').trim();
             const etapaActual = _ETAPAS_VALIDAS.has(statusRaw) ? statusRaw : '';
             const idDm = col(row, 'id dm', 'dm id');
+            const _ingreso = parseIngreso_(col(row, 'fecha ingreso', 'fecha de ingreso', 'ingreso'));
 
             if (!nombre || !itemNum) return null;
             if (procesado) return null;
@@ -2077,7 +2091,7 @@
                 urgente: urg.toLowerCase().includes('urgente'),
                 notas: notas.substring(0, 120), perforado: /perforad/i.test(acab),
                 _fromSheets: true,
-                _isMuestra: true, idDm,
+                _isMuestra: true, idDm, _ingreso,
                 fechaCreacion: new Date().toISOString().split('T')[0],
             };
         }
@@ -2325,6 +2339,11 @@
                     if (preserved.length) warnings.push(`⚠️ No se pudo leer Muestras — se conservaron ${preserved.length} de la última sincronización exitosa`);
                 }
 
+                // v9.64: la 2da/3ra muestra reutiliza los MISMOS items que la 1ra (ej. 302421/302422
+                // de la 30242). Si en la hoja quedan dos filas con el mismo id, gana la más nueva.
+                const _ingresoMax = {};
+                newOrders.forEach(o => { if (o._isMuestra && o._ingreso) _ingresoMax[o.id] = Math.max(_ingresoMax[o.id] || 0, o._ingreso); });
+                newOrders = newOrders.filter(o => !o._isMuestra || !_ingresoMax[o.id] || o._ingreso === _ingresoMax[o.id]);
                 // Deduplicar por id exacto (INT y PORT del mismo trabajo tienen distinto id)
                 const _seenIds = new Set();
                 newOrders = newOrders.filter(o => {
@@ -2345,7 +2364,11 @@
                 // ya se dieron por terminadas. El chequeo contra historial cubre TODO lo ya
                 // completado desde antes de este fix, sin necesitar ninguna migración — pushó
                 // a historial en su momento con el mismo id que esta fila volvería a traer.
-                newOrders = newOrders.filter(o => !hiddenGroups[o.grupoId || o.id] && !historial.some(h => h.id === o.id));
+                // v9.64: una muestra que ENTRÓ a la hoja después de que su número llegó a Listo es otra
+                // ronda (2da/3ra muestra con los mismos items) — esa sí se muestra. Si entró antes, es la
+                // misma fila de siempre y se sigue escondiendo (no resucitar lo ya terminado).
+                const _yaTerminada = o => historial.some(h => h.id === o.id && !(o._isMuestra && o._ingreso && h.ts && o._ingreso > h.ts));
+                newOrders = newOrders.filter(o => !hiddenGroups[o.grupoId || o.id] && !_yaTerminada(o));
 
                 if (!respImp && !respAcab && !respMuestras) {
                     recordSyncFail_('sync completo: no conectó a ninguna hoja');
