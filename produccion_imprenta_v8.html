@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.70';
+        const APP_VERSION = 'v9.71';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -1915,6 +1915,7 @@
         }
         // MM/DD/YY o MM/DD/YYYY — para fechas escritas a mano en la hoja de Muestras
         // v9.64: "Fecha ingreso" de M Imp ("12/04/26 11:49AM", o ISO si el Apps Script ya la convirtió) → ms
+        const _CORTE_RONDA2 = new Date(2026, 11, 4).getTime(); // v9.71: ver _rondaNueva en runSync
         function parseIngreso_(s) {
             s = String(s || '').trim();
             if (!s) return 0;
@@ -2372,7 +2373,9 @@
                 // v9.65: aplica igual a hiddenGroups (pushHistorial también la esconde ahí) y solo para
                 // filas que entraron en los últimos 14 días — si no, revivían 2das muestras viejas de
                 // oct/nov que se hicieron y nunca se limpiaron de la hoja.
-                const _rondaNueva = (o, ts) => !!(o._isMuestra && o._ingreso && ts && o._ingreso > ts && Date.now() - o._ingreso < 14 * 86400000);
+                // v9.71: además, solo filas que entraron a M Imp DESDE el 4-dic-2026 (cuando se activó esto) —
+                // las 2das muestras de antes ya salieron en su mayoría y nunca se limpiaron de la hoja.
+                const _rondaNueva = (o, ts) => !!(o._isMuestra && o._ingreso && ts && o._ingreso > ts && o._ingreso >= _CORTE_RONDA2 && Date.now() - o._ingreso < 14 * 86400000);
                 // v9.69: lo que se restauró a mano (♻️) ya no lo frena el historial de ANTES de restaurarlo
                 const _restTs = o => restauradas[o.grupoId || o.id] || 0;
                 const _yaTerminada = o => historial.some(h => h.id === o.id && !_rondaNueva(o, h.ts) && !(h.ts && h.ts <= _restTs(o)));
@@ -2380,7 +2383,7 @@
                 newOrders = newOrders.filter(o => !_escondida(o) && !_yaTerminada(o));
                 // v9.66: marcar las rondas nuevas (2da/3ra muestra con los mismos items) — su posición
                 // guardada (etapaMap) es la de la ronda ANTERIOR y no se debe usar.
-                newOrders = newOrders.map(o => (o._isMuestra && o._ingreso && (historial.some(h => h.id === o.id) || hiddenGroups[o.grupoId || o.id])) ? { ...o, _ronda2: true } : o);
+                newOrders = newOrders.map(o => (o._isMuestra && o._ingreso && o._ingreso >= _CORTE_RONDA2 && (historial.some(h => h.id === o.id) || hiddenGroups[o.grupoId || o.id])) ? { ...o, _ronda2: true } : o);
 
                 if (!respImp && !respAcab && !respMuestras) {
                     recordSyncFail_('sync completo: no conectó a ninguna hoja');
