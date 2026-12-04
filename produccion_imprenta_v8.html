@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.62';
+        const APP_VERSION = 'v9.63';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -2011,7 +2011,15 @@
 
             // Determina si es INT o PORT desde el status o asumimos "union_result" si solo hay 1 fila
             // En acabados normalmente ya vienen como trabajo unido
-            const enc = detectEnc(acab, '');
+            // v9.63: "Acabado org" NO tiene columna Acabados — la pasta dura viene en Description
+            // ("HV02.8| Portada pasta dura…", caso 29880 Consorcio dcp). Solo se toma pasta dura de
+            // ahí para no cambiarle el flujo a nada más.
+            // Wire-o, gusano (espiral) y base de caballete (calendario) NO son libro de pasta dura normal:
+            // llevan otro camino, así que esos se quedan como estaban.
+            const _descA = col(row, 'description', 'descripcion', 'desc');
+            const _noPD = /wire|espiral|gusano|caballete/i.test(_descA);
+            let enc = detectEnc(acab, '');
+            if (enc === 'normal' && !_noPD && detectEnc(_descA, '') === 'pasta_dura') enc = 'pasta_dura';
             // etapa_actual en el sheet manda sobre todo lo demás
             const etapaActual = col(row, 'etapa_actual', 'etapa actual', 'etapa');
             const etapa = etapaActual ? etapaActual : (listo ? 'empaque' : 'acab_pl');
@@ -2027,7 +2035,7 @@
                 fechaLimite: parseDMDate(entrega),
                 etapa, urgente: urg.toLowerCase().includes('urgente'),
                 notas: acab.substring(0, 120), perforado: /perforad/i.test(acab), tipoProducto: detectProducto_(acab + ' ' + nombre + ' ' + col(row, 'description', 'descripcion', 'desc')),
-                _fromSheets: true, _piezaSuelta, idDm,
+                _fromSheets: true, _piezaSuelta, idDm, _noPD,
                 fechaCreacion: new Date().toISOString().split('T')[0],
             };
         }
@@ -2324,6 +2332,12 @@
                     _seenIds.add(o.id);
                     return true;
                 });
+                // v9.63: pasta dura se hereda entre las partes de la MISMA orden — el interior solo
+                // dice "Interiores b/n…", la que dice "Portada pasta dura" es la portada. Misma orden =
+                // mismos primeros 5 dígitos del item + mismo nombre.
+                const _llaveOrden = o => String(o.grupoId || o.id).replace(/\D/g, '').slice(0, 5) + '|' + String(o.baseTitulo || o.titulo || '').trim().toLowerCase();
+                const _ordenesPD = new Set(newOrders.filter(o => !o._isMuestra && !o._noPD && o.tipoEncuadernacion === 'pasta_dura').map(_llaveOrden));
+                newOrders = newOrders.map(o => (!o._isMuestra && !o._noPD && (o.tipoEncuadernacion || 'normal') === 'normal' && _ordenesPD.has(_llaveOrden(o))) ? { ...o, tipoEncuadernacion: 'pasta_dura' } : o);
 
                 // No resucitar lo que Kevin eliminó a propósito con 🗑 (hiddenGroups) NI nada
                 // que YA llegó a Listo alguna vez (historial) — ambos casos son filas que
