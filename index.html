@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.58';
+        const APP_VERSION = 'v9.59';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -1145,6 +1145,7 @@
                     if (!firstLoad) MAQUINAS.forEach(m => { if (_maqAntes[m.id] && !maqEstado[m.id]) showToast('✅ ' + m.label + ' ya funciona otra vez', 6000); });
                     maqAsignada = data.maqAsignada || {};
                     escaneres = data.escaneres || {};
+                    cargarTimers_(data.scanTimers, firstLoad);
                     // Restaurar órdenes manuales (union_results) guardadas en Firebase
                     const rawMO = data.manualOrders;
                     if (rawMO) {
@@ -4448,7 +4449,8 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                     : tipo === 'union_result' ? (o._piezaSuelta === 'int' ? `<span class="badge" style="background:#818cf855;color:#818cf8">📄 Interior (sin unir)</span>`
                         : o._piezaSuelta === 'port' ? `<span class="badge" style="background:#c084fc55;color:#c084fc">🎨 Portada (sin unir)</span>`
                             : `<span class="badge" style="background:#4ade8033;color:#4ade80">🔗 Unido</span>`) : '';
-            const activeTimerKey = Object.keys(_scanTimers).find(k => k === o.id || k.startsWith(o.id + '_'));
+            const activeTimerKey = Object.keys(_scanTimers).find(k => esTimerDe_(k, o.id) && !(_scanTimers[k] && _scanTimers[k].paused))
+                || Object.keys(_scanTimers).find(k => esTimerDe_(k, o.id));
             const activeTimerVal = activeTimerKey ? _scanTimers[activeTimerKey] : null;
             const timerPaused = activeTimerVal && typeof activeTimerVal === 'object' && activeTimerVal.paused;
             const timerBadge = activeTimerKey ? (timerPaused
@@ -5836,14 +5838,28 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         // ID = una letra/número propio del escáner. La persona de cada escáner queda fija (la liga
         // escaneando su OP… con ese escáner) y la máquina se recuerda por escáner en esta compu.
         // Así varios escáneres en la misma computadora ya no se mezclan entre personas.
-        let _maqPorEscaner = {};
-        try { _maqPorEscaner = JSON.parse(localStorage.getItem('imp_maq_escaner') || '{}') || {}; } catch { }
+        // v9.59: la máquina de cada escáner se guarda en Firebase (escaneres/<ID>/maquina + maqDia)
+        // y SOLO vale el día en que se escaneó — cada mañana hay que escanear la máquina otra vez,
+        // así nunca se carga el tiempo a la máquina de ayer. Ya no depende de la compu.
+        const maqDeEscaner_ = id => {
+            const s = escaneres[id];
+            return (s && s.maquina && s.maqDia === ymdLocal(new Date())) ? s.maquina : null;
+        };
         let _enEscanerPersonal = false;
+        let _escId = null; // ID del escáner personal que está escaneando ahorita (null = escáner viejo)
         function setEscaner_(id, persona) {
-            const v = persona ? { persona, ts: Date.now() } : null;
-            if (v) escaneres[id] = v; else delete escaneres[id];
-            const patch = {}; patch['escaneres/' + id] = v;
-            _ref.update(patch).catch(() => { });
+            if (persona) {
+                escaneres[id] = { ...(escaneres[id] || {}), persona, ts: Date.now() };
+                _ref.child('escaneres/' + id).update({ persona, ts: Date.now() }).catch(() => { });
+            } else {
+                delete escaneres[id];
+                _ref.child('escaneres/' + id).set(null).catch(() => { });
+            }
+        }
+        function setMaqEscaner_(id, maq) {
+            const dia = ymdLocal(new Date());
+            escaneres[id] = { ...(escaneres[id] || {}), maquina: maq, maqDia: dia };
+            _ref.child('escaneres/' + id).update({ maquina: maq, maqDia: dia }).catch(() => { });
         }
         function quitarEscaner_(id) {
             if (!confirm('¿Quitar el dueño del escáner ' + id + '? Hasta que alguien escanee su código con él, no guardará persona.')) return;
@@ -5859,8 +5875,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             }
             const maq = MACHINE_SCAN_CODES[cuerpo] || MACHINE_SCAN_ALIAS[cuerpo];
             if (maq) {
-                _maqPorEscaner[id] = maq;
-                try { localStorage.setItem('imp_maq_escaner', JSON.stringify(_maqPorEscaner)); } catch { }
+                setMaqEscaner_(id, maq);
                 render();
                 const due = escaneres[id] && escaneres[id].persona;
                 if (!silent) { showToast('🏭 Escáner ' + id + (due ? ' (' + due + ')' : '') + ': máquina ' + maq, 4000); showScanFlash('🏭 ' + maq, '✅ Escáner ' + id + (due ? ' · ' + due : ''), '#a855f7'); }
@@ -5869,15 +5884,15 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const dueno = (escaneres[id] && escaneres[id].persona) || null;
             if (!dueno && !silent) showToast('📟 El escáner ' + id + ' no tiene dueño — escanea tu código de persona (OP…) con él', 7000);
             const gP = _personaActual, gM = _maquinaActual;
-            _personaActual = dueno; _maquinaActual = _maqPorEscaner[id] || null; _enEscanerPersonal = true;
+            _personaActual = dueno; _maquinaActual = maqDeEscaner_(id); _enEscanerPersonal = true; _escId = id;
             try { return handleScan(cuerpo, silent); }
-            finally { _enEscanerPersonal = false; _personaActual = gP; _maquinaActual = gM; saveContexto_(); render(); }
+            finally { _enEscanerPersonal = false; _escId = null; _personaActual = gP; _maquinaActual = gM; saveContexto_(); render(); }
         }
         function escaneresCfgHTML() {
             const ids = Object.keys(escaneres).sort((a, b) => (/\d/.test(a) - /\d/.test(b)) || a.localeCompare(b));
             const filas = ids.map(id => `<div style="display:flex;align-items:center;gap:8px;padding:4px 0;border-top:1px solid #1e293b;font-size:12px">
-          <b style="width:22px;color:#38bdf8">${e(id)}</b><span style="flex:1;color:#e2e8f0">${e(escaneres[id].persona)}</span>
-          <span style="color:#64748b">${_maqPorEscaner[id] ? '🏭 ' + e(_maqPorEscaner[id]) : ''}</span>
+          <b style="width:22px;color:#38bdf8">${e(id)}</b><span style="flex:1;color:#e2e8f0">${e(escaneres[id].persona || '(sin dueño)')}</span>
+          <span style="color:#64748b">${maqDeEscaner_(id) ? '🏭 ' + e(maqDeEscaner_(id)) : '<span style="color:#475569">sin máquina hoy</span>'}</span>
           <button class="bico" title="Quitar dueño" onclick="quitarEscaner_('${e(id)}')" style="color:#64748b">✕</button></div>`).join('');
             return `<div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px 12px;margin-bottom:14px">
         <div style="font-size:13px;font-weight:700;color:#38bdf8">📟 Escáneres personales (${ids.length})</div>
@@ -5922,14 +5937,38 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             return true;
         }
 
+        // v9.59: los timers viven en Firebase (scanTimers/), ya no en el localStorage de cada
+        // compu — así se puede empezar (I) en una computadora y terminar (P) en otra sin perder
+        // el tiempo. Clave en memoria = orden_PROC~IDescáner (sin ~ID = escáner viejo de estación);
+        // cada valor guarda su propia clave en "k" porque Firebase no acepta . # $ / [ ] en claves.
         let _scanTimers = {};
-        try { _scanTimers = JSON.parse(localStorage.getItem('imp_timers') || '{}'); } catch { }
+        let _timersLocalViejos = {};
+        try { _timersLocalViejos = JSON.parse(localStorage.getItem('imp_timers') || '{}') || {}; } catch { }
+        const fbKeyTimer_ = k => String(k).replace(/[.#$\/\[\]]/g, '_');
+        function setTimer_(k, v) {
+            if (v) { v = { ...v, k, ult: Date.now() }; _scanTimers[k] = v; } else delete _scanTimers[k];
+            if (_ref) _ref.child('scanTimers').child(fbKeyTimer_(k)).set(v || null).catch(() => { });
+        }
+        function cargarTimers_(raw, firstLoad) {
+            _scanTimers = {};
+            Object.values(raw || {}).forEach(v => { if (v && typeof v === 'object' && v.k) _scanTimers[v.k] = v; });
+            // Primera carga después de actualizar a v9.59: subir los timers que estaban corriendo
+            // en esta compu (formato viejo) para no perderlos.
+            if (firstLoad && Object.keys(_timersLocalViejos).length) {
+                Object.entries(_timersLocalViejos).forEach(([k, v]) => {
+                    if (_scanTimers[k] || !v) return;
+                    setTimer_(k, typeof v === 'number' ? { start: v, acc: 0, paused: false } : v);
+                });
+                _timersLocalViejos = {};
+                try { localStorage.removeItem('imp_timers'); } catch { }
+            }
+        }
+        const esTimerDe_ = (k, ordId) => k === ordId || k.startsWith(ordId + '_') || k.startsWith(ordId + '~');
         // Limpiar timers de órdenes ya en listo al arrancar
-        setTimeout(() => { orders.filter(o => o.etapa === 'listo').forEach(o => { Object.keys(_scanTimers).filter(k => k === o.id || k.startsWith(o.id + '_')).forEach(k => delete _scanTimers[k]); }); saveTimers(); }, 1000);
-        function saveTimers() { try { localStorage.setItem('imp_timers', JSON.stringify(_scanTimers)); } catch { } }
+        setTimeout(() => { orders.filter(o => o.etapa === 'listo').forEach(o => { Object.keys(_scanTimers).filter(k => esTimerDe_(k, o.id)).forEach(k => setTimer_(k, null)); }); }, 5000);
+        function saveTimers() { /* v9.59: cada cambio se guarda en Firebase con setTimer_() */ }
         function clearOrderTimers(ordId) {
-            Object.keys(_scanTimers).filter(k => k === ordId || k.startsWith(ordId + '_')).forEach(k => delete _scanTimers[k]);
-            saveTimers();
+            Object.keys(_scanTimers).filter(k => esTimerDe_(k, ordId)).forEach(k => setTimer_(k, null));
         }
 
         // silent=true: para reintentos masivos — no muestra toast/flash por cada uno.
@@ -6002,6 +6041,33 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             return true;
         }
 
+        let _ultLectura = { k: '', t: 0 };   // v9.59: anti doble lectura
+        let _forzarPasa = { k: '', t: 0 };   // v9.59: segunda P = pasar aunque otro siga trabajando
+        const sufEsc_ = () => _escId ? '~' + _escId : '';
+        // v9.59: ¿hay algún código de máquina (MQ…) que haga este paso? Si no (ej. Corte Cartón),
+        // no se puede exigir escanear máquina antes de empezar.
+        function etapaTieneCodigoMaq_(etapa) {
+            if (!isAcabEtapa(etapa)) return false;
+            const st = etapa.slice(5), conCodigo = new Set(Object.values(MACHINE_SCAN_CODES));
+            return MAQUINAS.some(m => m.fisica && conCodigo.has(m.fisica) && (m.steps.includes(st) || (st === 'ci' && m.steps.includes('cp'))));
+        }
+        // v9.59: cierra un timer y guarda su tiempo (statsHistory + tiemposReales de la orden).
+        function registrarTiempo_(idx, tm, fromEtapa, procLabel) {
+            const oActual = orders[idx];
+            const totalMs = typeof tm === 'number' ? (Date.now() - tm)
+                : tm.paused ? tm.acc : tm.acc + (Date.now() - tm.start);
+            const mins = Math.round(totalMs / 60000);
+            const ts = Date.now();
+            // Máquina física / persona (v9.29) — base para calibrar por máquina individual.
+            const maquinaFisica = (tm && tm.maquinaFisica) || '';
+            const persona = (tm && tm.persona) || '';
+            const tiempos = [...(oActual.tiemposReales || [])];
+            tiempos.push({ etapa: fromEtapa, label: procLabel, mins, ts, maquinaFisica, persona });
+            orders[idx] = { ...orders[idx], tiemposReales: tiempos };
+            statsHistory.push({ ordId: oActual.id, titulo: oActual.titulo || oActual.baseTitulo || oActual.id, etapa: fromEtapa, label: procLabel, mins, cantidad: oActual.cantidad || 0, hojas: oActual.tabloidesSrc || 0, paginas: oActual.paginas || 0, gramaje: oActual.gramaje || '', tipoInteriores: oActual.tipoInteriores || '', tamano: oActual.tamano || '', maquina: oActual.maquina || '', maquinaFisica, persona, ts });
+            statsHistory = trimByAge(statsHistory, cfg.retencionStatsMeses);
+            autoCalibrate();
+        }
         function handleScan(raw, silent) {
             const raw2 = raw.trim().toUpperCase();
             // v9.55: escáner personal → "Z" + código + ID del escáner
@@ -6042,6 +6108,14 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const isInicio = suffix === 'I';
             const isPaso = suffix === 'P';
             const cuerpo = (isInicio || isPaso) ? raw2.slice(0, -1) : raw2;
+
+            // ── 1a. v9.59: doble lectura — el mismo código del mismo escáner en menos de 3 s se
+            // ignora (si no, una I leída dos veces empieza y pausa en el mismo segundo).
+            if ((isInicio || isPaso) && !silent) {
+                const dk = (_escId || '') + '|' + raw2, ahora = Date.now();
+                if (_ultLectura.k === dk && ahora - _ultLectura.t < 3000) { showScanFlash('🔁 Ya lo había leído', 'No se hizo nada', '#64748b'); return true; }
+                _ultLectura = { k: dk, t: ahora };
+            }
 
             // ── 1b. Prefijo 'L' → forzar directo a Listo (ver forzarAListo_) ──
             if (cuerpo.startsWith('L')) return forzarAListo_(cuerpo.slice(1), silent);
@@ -6131,14 +6205,24 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 // v9.56: el aviso se puede apagar en ⚙️ (apagado mientras llegan los escáneres Zebra)
                 const _sinPersona = !!cfg.avisoPersona && !_personaActual && isAcabEtapa(_etapaIni);
                 let conteoInfo = ''; // se llena si este "Inicia" activa/retoma el conteo de Empaque
+                // v9.59: escáner personal sin máquina escaneada HOY → no arranca, primero la máquina.
+                if (_escId && !_maquinaActual && etapaTieneCodigoMaq_(_etapaIni)
+                    && matches.some(o => !_scanTimers[o.id + (proc ? '_' + proc.pre : '') + sufEsc_()])) {
+                    if (!silent) {
+                        showToast('🏭 Escáner ' + _escId + ': escanea primero el código de tu máquina (cada mañana o al cambiar de máquina) y luego otra vez la I', 9000);
+                        showScanFlash(matches[0].titulo, '🏭 Escanea tu MÁQUINA primero', '#ef4444');
+                    }
+                    return false;
+                }
                 matches.forEach(o => {
-                    const timerKey = o.id + (proc ? '_' + proc.pre : '');
+                    // v9.59: cada escáner personal lleva su propio tiempo (la I de otra persona ya no pausa el tuyo)
+                    const timerKey = o.id + (proc ? '_' + proc.pre : '') + sufEsc_();
                     const ex = _scanTimers[timerKey];
                     if (!ex) {
                         // Primera vez: inicia timer y mueve a la etapa
                         // Máquina/persona activas al INICIAR — son las que de verdad hicieron el
                         // trabajo (si alguien cambia de contexto antes del "Pasa", no se pierde).
-                        _scanTimers[timerKey] = { start: Date.now(), acc: 0, paused: false, maquinaFisica: _maquinaActual, persona: _personaActual };
+                        setTimer_(timerKey, { start: Date.now(), acc: 0, paused: false, maquinaFisica: _maquinaActual, persona: _personaActual, esc: _escId || null });
                         if (proc && proc.etapa) {
                             const idx = orders.findIndex(x => x.id === o.id);
                             orders[idx] = { ...orders[idx], etapa: proc.etapa };
@@ -6148,11 +6232,11 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                         actionLabel = '⏱ Iniciando'; actionColor = '#60a5fa';
                     } else if (!ex.paused) {
                         // Timer corriendo → pausar
-                        _scanTimers[timerKey] = { ...ex, start: null, acc: ex.acc + (Date.now() - ex.start), paused: true };
+                        setTimer_(timerKey, { ...ex, start: null, acc: ex.acc + (Date.now() - ex.start), paused: true });
                         actionLabel = '⏸ Pausado'; actionColor = '#f59e0b';
                     } else {
                         // Timer pausado → reanudar
-                        _scanTimers[timerKey] = { ...ex, start: Date.now(), acc: ex.acc, paused: false };
+                        setTimer_(timerKey, { ...ex, start: Date.now(), acc: ex.acc, paused: false });
                         actionLabel = '▶ Continuando'; actionColor = '#4ade80';
                     }
                     // Conteo de piezas en Empaque: escanear el código de Empaque con "Inicia"
@@ -6190,9 +6274,13 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             // (2026-09-07, a pedido de Kevin: solo Plastificado/Corte Inicial estaban mostrando
             // tiempos porque en el resto de estaciones se escaneaba solo "Pasa").
             let _faltoInicio = false, _maqEquivocada = null;
+            const _esperandoA = []; // v9.59: otras personas que siguen trabajando esta orden/paso
             matches.forEach(o => {
                 const idx = orders.findIndex(x => x.id === o.id);
-                const timerKey = o.id + (proc ? '_' + proc.pre : '');
+                // v9.59: timer propio de este escáner (o el viejo sin ID, si se empezó antes de los Zebra)
+                const base = o.id + (proc ? '_' + proc.pre : '');
+                const ownKey = base + sufEsc_();
+                const timerKey = _scanTimers[ownKey] ? ownKey : (_escId && _scanTimers[base] ? base : ownKey);
                 // Quién/dónde: si hubo Inicia, lo que estaba activo EN ESE MOMENTO (v9.35) — con un
                 // escáner compartido (ej. 4 pegadoras) el contexto actual puede ser de otra persona
                 // que escaneó su nombre después. Sin Inicia, lo que esté activo ahora.
@@ -6211,30 +6299,41 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 if (ei < 0 || ei >= flow.length - 1) return;
                 const nextStep = flow[ei + 1];
                 const fromEtapa = oActual.etapa;
-                if (_scanTimers[timerKey] && !maqHaceEtapa_(ctxPasa.maquina, fromEtapa)) {
+                // v9.59: ¿alguien más sigue trabajando esta orden en este paso (timer de HOY)?
+                // Entonces se guarda solo tu parte y la orden NO avanza — avanza con la P del último.
+                // Una segunda P del mismo escáner (después de 3 s y antes de 1 min) la pasa de todos
+                // modos y cierra el tiempo de los demás hasta ahorita. Timers de otros días no frenan.
+                const hoy = ymdLocal(new Date());
+                const otrosKeys = Object.keys(_scanTimers).filter(k => k !== timerKey && (k === base || k.startsWith(base + '~')));
+                const otrosActivos = otrosKeys.filter(k => { const v = _scanTimers[k]; return v && typeof v === 'object' && ymdLocal(new Date(v.ult || v.start || 0)) === hoy; });
+                const fk = (_escId || '') + '|' + base;
+                const forzar = otrosActivos.length > 0 && _forzarPasa.k === fk && Date.now() - _forzarPasa.t < 60000;
+                const tmConCtx = tmCtx && typeof tmCtx === 'object' ? { ...tmCtx, maquinaFisica: ctxPasa.maquina, persona: ctxPasa.persona } : tmCtx;
+                if (otrosActivos.length && !forzar) {
+                    if (tmCtx) {
+                        if (!maqHaceEtapa_(ctxPasa.maquina, fromEtapa)) _maqEquivocada = ctxPasa.maquina;
+                        else { registrarTiempo_(idx, tmConCtx, fromEtapa, procLabel); _tocoLogsFull = true; }
+                        setTimer_(timerKey, null);
+                    }
+                    _forzarPasa = { k: fk, t: Date.now() };
+                    otrosActivos.forEach(k => { const v = _scanTimers[k]; const q = v.persona || ('escáner ' + (v.esc || 'de estación')); if (!_esperandoA.includes(q)) _esperandoA.push(q); });
+                    return;
+                }
+                otrosKeys.forEach(k => {
+                    const v = _scanTimers[k];
+                    if (forzar && otrosActivos.includes(k) && v && maqHaceEtapa_(v.maquinaFisica, fromEtapa)) { registrarTiempo_(idx, v, fromEtapa, procLabel); _tocoLogsFull = true; }
+                    setTimer_(k, null);
+                });
+                if (forzar) _forzarPasa = { k: '', t: 0 };
+                if (tmCtx && !maqHaceEtapa_(ctxPasa.maquina, fromEtapa)) {
                     // v9.50: máquina equivocada (ej. Vansta en Hotmelt) — avanza, pero el tiempo no cuenta
-                    delete _scanTimers[timerKey]; saveTimers();
+                    setTimer_(timerKey, null);
                     _maqEquivocada = ctxPasa.maquina;
-                } else if (_scanTimers[timerKey]) {
-                    const tm = _scanTimers[timerKey];
-                    const totalMs = typeof tm === 'number' ? (Date.now() - tm)
-                        : tm.paused ? tm.acc : tm.acc + (Date.now() - tm.start);
-                    const mins = Math.round(totalMs / 60000);
-                    const ts = Date.now();
-                    // Máquina física / persona (v9.29) — base para calibrar por máquina individual
-                    // y no solo por tipo de paso. Timers viejos (sin el dato) caen al contexto actual.
-                    const maquinaFisica = ctxPasa.maquina || '';
-                    const persona = ctxPasa.persona || '';
-                    const tiempos = [...(oActual.tiemposReales || [])];
-                    tiempos.push({ etapa: fromEtapa, label: procLabel, mins, ts, maquinaFisica, persona });
-                    orders[idx] = { ...orders[idx], tiemposReales: tiempos };
-                    statsHistory.push({ ordId: oActual.id, titulo: oActual.titulo || oActual.baseTitulo || oActual.id, etapa: fromEtapa, label: procLabel, mins, cantidad: oActual.cantidad || 0, hojas: oActual.tabloidesSrc || 0, paginas: oActual.paginas || 0, gramaje: oActual.gramaje || '', tipoInteriores: oActual.tipoInteriores || '', tamano: oActual.tamano || '', maquina: oActual.maquina || '', maquinaFisica, persona, ts });
-                    statsHistory = trimByAge(statsHistory, cfg.retencionStatsMeses);
-                    autoCalibrate();
-                    delete _scanTimers[timerKey];
-                    saveTimers();
+                } else if (tmCtx) {
+                    registrarTiempo_(idx, tmConCtx, fromEtapa, procLabel);
+                    setTimer_(timerKey, null);
                     _tocoLogsFull = true;
-                } else if (proc && !oActual._isMuestra) {
+                } else if (proc && !oActual._isMuestra && !forzar) {
                     // Las muestras entran al tablero ya colocadas en su etapa (vienen directo
                     // de la hoja "M Imp", nunca por un escaneo de "Inicia") — la alerta de
                     // "sin tiempo" ahí siempre sería un falso positivo, así que no aplica a
@@ -6267,6 +6366,13 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             (_tocoLogsFull ? saveS() : saveBoard());
             render();
             const nextLbl = movedLabels[0] || '';
+            if (!silent && !movedLabels.length && _esperandoA.length) {
+                // v9.59: otra persona sigue trabajando esta orden en este paso
+                const quien = _esperandoA.join(', ');
+                showToast(`✅ Tu parte de ${procLabel} quedó guardada${_maqEquivocada ? ' (sin tiempo: máquina equivocada)' : ''}. La orden sigue aquí porque ${quien} todavía está trabajando — avanza cuando escanee su P. Si ${quien} ya no la va a seguir, escanea tu P otra vez para pasarla ya.`, 12000);
+                showScanFlash(matches[0].titulo, '✅ Tu parte guardada · sigue: ' + quien, '#38bdf8');
+                return true;
+            }
             if (!silent) {
                 if (_maqEquivocada) {
                     showToast(`⚠️ ${_maqEquivocada} no hace ${procLabel} — la orden avanzó pero el tiempo NO se guardó. Escanea la máquina correcta antes de "Inicia".`, 9000);
