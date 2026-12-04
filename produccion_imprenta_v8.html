@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.59';
+        const APP_VERSION = 'v9.60';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -5838,12 +5838,13 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         // ID = una letra/número propio del escáner. La persona de cada escáner queda fija (la liga
         // escaneando su OP… con ese escáner) y la máquina se recuerda por escáner en esta compu.
         // Así varios escáneres en la misma computadora ya no se mezclan entre personas.
-        // v9.59: la máquina de cada escáner se guarda en Firebase (escaneres/<ID>/maquina + maqDia)
-        // y SOLO vale el día en que se escaneó — cada mañana hay que escanear la máquina otra vez,
-        // así nunca se carga el tiempo a la máquina de ayer. Ya no depende de la compu.
+        // v9.59: la máquina de cada escáner se guarda en Firebase (escaneres/<ID>/maquina), no en la compu.
+        // v9.60 (Kevin: "que solo escaneen una cosa"): la máquina se queda FIJA en el escáner, como la
+        // persona — en el día solo se escanea la orden (I / P). Solo si alguien cambia de máquina
+        // escanea el código de la nueva una vez.
         const maqDeEscaner_ = id => {
             const s = escaneres[id];
-            return (s && s.maquina && s.maqDia === ymdLocal(new Date())) ? s.maquina : null;
+            return (s && s.maquina) || null; // v9.60: se queda fija (ya no hay que escanearla cada mañana)
         };
         let _enEscanerPersonal = false;
         let _escId = null; // ID del escáner personal que está escaneando ahorita (null = escáner viejo)
@@ -5892,11 +5893,11 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const ids = Object.keys(escaneres).sort((a, b) => (/\d/.test(a) - /\d/.test(b)) || a.localeCompare(b));
             const filas = ids.map(id => `<div style="display:flex;align-items:center;gap:8px;padding:4px 0;border-top:1px solid #1e293b;font-size:12px">
           <b style="width:22px;color:#38bdf8">${e(id)}</b><span style="flex:1;color:#e2e8f0">${e(escaneres[id].persona || '(sin dueño)')}</span>
-          <span style="color:#64748b">${maqDeEscaner_(id) ? '🏭 ' + e(maqDeEscaner_(id)) : '<span style="color:#475569">sin máquina hoy</span>'}</span>
+          <span style="color:#64748b">${maqDeEscaner_(id) ? '🏭 ' + e(maqDeEscaner_(id)) : '<span style="color:#ef4444">sin máquina</span>'}</span>
           <button class="bico" title="Quitar dueño" onclick="quitarEscaner_('${e(id)}')" style="color:#64748b">✕</button></div>`).join('');
             return `<div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px 12px;margin-bottom:14px">
         <div style="font-size:13px;font-weight:700;color:#38bdf8">📟 Escáneres personales (${ids.length})</div>
-        <div style="font-size:11px;color:#64748b;margin-bottom:4px">Cada escáner Zebra queda ligado a quien escanee su código OP… con él. Para cambiar de dueño, que la otra persona escanee su código.</div>
+        <div style="font-size:11px;color:#64748b;margin-bottom:4px">Cada escáner Zebra queda ligado a quien escanee su código OP… con él. Para cambiar de dueño, que la otra persona escanee su código. La máquina también se queda fija: solo se escanea otra vez si la persona cambia de máquina.</div>
         ${filas || '<div style="font-size:12px;color:#475569">Todavía no hay escáneres ligados.</div>'}</div>`;
         }
         function limpiarContextoMaqPersona_() { _maquinaActual = null; _personaActual = null; saveContexto_(); render(); }
@@ -6205,11 +6206,11 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 // v9.56: el aviso se puede apagar en ⚙️ (apagado mientras llegan los escáneres Zebra)
                 const _sinPersona = !!cfg.avisoPersona && !_personaActual && isAcabEtapa(_etapaIni);
                 let conteoInfo = ''; // se llena si este "Inicia" activa/retoma el conteo de Empaque
-                // v9.59: escáner personal sin máquina escaneada HOY → no arranca, primero la máquina.
+                // v9.59/v9.60: escáner personal que NUNCA ha tenido máquina → no arranca, primero la máquina (una sola vez).
                 if (_escId && !_maquinaActual && etapaTieneCodigoMaq_(_etapaIni)
                     && matches.some(o => !_scanTimers[o.id + (proc ? '_' + proc.pre : '') + sufEsc_()])) {
                     if (!silent) {
-                        showToast('🏭 Escáner ' + _escId + ': escanea primero el código de tu máquina (cada mañana o al cambiar de máquina) y luego otra vez la I', 9000);
+                        showToast('🏭 Escáner ' + _escId + ': este escáner todavía no tiene máquina — escanea UNA VEZ el código de tu máquina y luego otra vez la I', 9000);
                         showScanFlash(matches[0].titulo, '🏭 Escanea tu MÁQUINA primero', '#ef4444');
                     }
                     return false;
