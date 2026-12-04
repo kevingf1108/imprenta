@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.67';
+        const APP_VERSION = 'v9.68';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -4142,12 +4142,59 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
     <div class="board">${etapas.map((e2, ei) => colHTML(e2, ei, etapas, finishMin, relevantes)).join('')}</div>
   </div>`;
         }
+        // v9.68: limpiar de un jalón las muestras viejas que reaparecieron en Impresión (2das muestras
+        // que estuvieron escondidas hasta v9.64 y ya se entregaron). Las que reaparecieron vienen
+        // palomeadas; las demás no. Quitar = lo mismo que 🗑 (hiddenGroups), no se borra nada de la hoja.
+        let _limpiarMAbierto = false;
+        function limpiarMuestrasHTML_(muestraOrders) {
+            const enImp = muestraOrders.filter(o => o.etapa === 'impresion' && !o._merged);
+            if (!enImp.length) return '';
+            const grupos = {};
+            enImp.forEach(o => { const k = (o.baseTitulo || o.titulo || o.id).trim(); (grupos[k] = grupos[k] || []).push(o); });
+            // "vieja" = reapareció y entró a la hoja hace más de 3 días (las recientes pueden estar pendientes)
+            const esVieja = os => os.every(o => o._ronda2 && o._ingreso && Date.now() - o._ingreso > 3 * 86400000);
+            const lista = Object.entries(grupos).sort((a, b) => (esVieja(b[1]) - esVieja(a[1])) || a[0].localeCompare(b[0]));
+            const nViejas = lista.filter(([, os]) => esVieja(os)).length;
+            const btnTxt = `🧹 Limpiar muestras en Impresión (${lista.length}${nViejas ? ' · ' + nViejas + ' reaparecieron' : ''})`;
+            if (!_limpiarMAbierto) return `<div style="padding:10px 14px 0"><button onclick="_limpiarMAbierto=true;render()" style="padding:6px 13px;border-radius:8px;border:1px solid #f59e0b;cursor:pointer;font-size:12px;font-weight:700;background:#78350f33;color:#fbbf24">${btnTxt}</button></div>`;
+            const filas = lista.map(([tit, os]) => {
+                const vieja = esVieja(os), reciente = !vieja && os.some(o => o._ronda2);
+                return `<label style="display:flex;align-items:center;gap:8px;padding:5px 4px;border-top:1px solid #1e293b;cursor:pointer;font-size:12px">
+          <input type="checkbox" class="limpM" data-ids="${e(os.map(o => o.id).join(','))}" ${vieja ? 'checked' : ''} style="width:16px;height:16px">
+          <span style="flex:1;color:#e2e8f0">${e(tit)}</span>
+          <span style="color:#64748b">${e(os.map(o => o.id.replace(/-M$/, '')).join(', '))}</span>
+          ${vieja ? '<span style="color:#f59e0b;font-size:11px">reapareció (vieja)</span>' : reciente ? '<span style="color:#38bdf8;font-size:11px">2da muestra reciente</span>' : '<span style="color:#4ade80;font-size:11px">nueva</span>'}</label>`;
+            }).join('');
+            return `<div style="margin:10px 14px 0;background:#0f172a;border:1px solid #f59e0b;border-radius:10px;padding:12px 14px;max-width:900px">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px">
+        <div style="font-size:14px;font-weight:800;color:#fbbf24;flex:1">🧹 Muestras en Impresión</div>
+        <button onclick="_limpiarMAbierto=false;render()" class="bico" style="color:#64748b">✕</button></div>
+      <div style="font-size:11px;color:#94a3b8;margin-bottom:8px">Palomea las que YA salieron y quítalas. Las que dicen "reapareció" son 2das muestras que estuvieron escondidas y vienen palomeadas; quítales la palomita si de verdad siguen pendientes. Quitar = igual que 🗑 (no borra nada de la hoja).</div>
+      <div style="max-height:50vh;overflow:auto">${filas}</div>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="btn btn-p" onclick="quitarMuestrasSel_()" style="padding:8px 14px">🗑 Quitar las palomeadas</button>
+        <button class="btn" onclick="document.querySelectorAll('.limpM').forEach(c=>c.checked=false)" style="padding:8px 14px">Quitar todas las palomitas</button></div>
+    </div>`;
+        }
+        function quitarMuestrasSel_() {
+            const ids = [...document.querySelectorAll('.limpM:checked')].flatMap(c => c.dataset.ids.split(','));
+            if (!ids.length) { showToast('No hay ninguna palomeada', 3000); return; }
+            if (!confirm('¿Quitar ' + ids.length + ' tarjetas de muestra del tablero?')) return;
+            const set = new Set(ids);
+            orders.filter(o => set.has(o.id)).forEach(o => {
+                if (o._fromSheets) setHiddenGroup_(o.grupoId || o.id, { titulo: o.baseTitulo || o.titulo || o.id, ts: Date.now() });
+                delete etapaMap[o.id];
+            });
+            orders = orders.filter(o => !set.has(o.id));
+            saveBoard(); _limpiarMAbierto = false; render();
+            showToast('🧹 Se quitaron ' + ids.length + ' tarjetas de muestra', 5000);
+        }
         function muestrasHTML() {
             const muestraOrders = orders.filter(o => o._isMuestra);
             if (!muestraOrders.length) return `<div style="color:#334155;font-size:13px;text-align:center;padding:40px 0">🔬 Sin muestras en el sistema todavía</div>`;
             const etapas = allEtapas(muestraOrders);
             const finishMin = scheduleMachines(muestraOrders, cfg).finishMin;
-            return `<div class="board">${etapas.map((et, ei) => colHTML(et, ei, etapas, finishMin, muestraOrders)).join('')}</div>`;
+            return limpiarMuestrasHTML_(muestraOrders) + `<div class="board">${etapas.map((et, ei) => colHTML(et, ei, etapas, finishMin, muestraOrders)).join('')}</div>`;
         }
         // Tablero filtrado genérico — mismo kanban completo (colHTML/allEtapas), pero con un
         // subconjunto de órdenes. Reutilizado para Impresión-solo, Acabados-solo, Urgentes y
