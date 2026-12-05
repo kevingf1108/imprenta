@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.73';
+        const APP_VERSION = 'v9.74';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -5985,6 +5985,22 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             // la orden); MQIMPRESION quita el modo y la impresora se toma sola de la orden.
             'MQPREPRENSA': 'Preprensa', 'MQIMPRESION': 'Impresión',
         };
+        // v9.74 (Kevin: "si escanean la mesa de empaque quiero que lo mueva a empaque"): la máquina
+        // del escáner decide a qué paso va la orden cuando el código NO trae proceso (302001|100|P,
+        // M%W…). Máquinas con varios pasos tienen además un código por proceso (MQGUI4CF, MQMPD1PD…).
+        const _ST2ET = { pl: 'acab_pl', ci: 'acab_ci', cp: 'acab_ci', pg: 'acab_pg', cf: 'acab_cf', pi: 'acab_pi', pp: 'acab_pp', pf: 'acab_pf', ap: 'acab_ap', ms: 'acab_ms', cdc: 'acab_cdc', cc: 'acab_cc', en: 'acab_en', es: 'acab_es', te: 'acab_te' };
+        const MAQ_ETAPA_EXTRA = { 'Mesa de Empaque 1': ['empaque'], 'Mesa de Empaque 2': ['empaque'] };
+        function etapasDeMaq_(fisica) {
+            if (MAQ_ETAPA_EXTRA[fisica]) return MAQ_ETAPA_EXTRA[fisica];
+            const m = MAQUINAS.find(x => x.fisica === fisica);
+            return m ? [...new Set(m.steps.map(s => _ST2ET[s]).filter(Boolean))] : [];
+        }
+        const MACHINE_PROC_CODES = {};
+        Object.entries(MACHINE_SCAN_CODES).forEach(([code, fis]) => {
+            const ets = etapasDeMaq_(fis);
+            if (ets.length < 2) return;
+            ets.forEach(et => { const sp = SCAN_PROC.find(p => p.etapa === et); if (sp) MACHINE_PROC_CODES[code + sp.pre] = { maq: fis, etapa: et }; });
+        });
         // Códigos viejos que pudieron quedar impresos (v9.48–v9.49) → la máquina real
         const MACHINE_SCAN_ALIAS = { 'MQPONCH3H1': 'Perforadora de hoyos manual 1', 'MQPONCH3H2': 'Perforadora de hoyos manual 2', 'MQPONCHMAN': 'Perforadora de hoyos manual 1' };
         const PERSON_SCAN_CODES = {
@@ -6008,6 +6024,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             } catch { }
         }
         function activarMaquina_(nombre, silent) {
+            _procMaqActual = null; // v9.74
             if (nombre === 'Impresión') nombre = null; // v9.62
             _maquinaActual = nombre; saveContexto_(); render();
             if (!silent) { showToast('🏭 Máquina activa: ' + nombre, 4000); showScanFlash('🏭 ' + nombre, '✅ Máquina lista' + (_personaActual ? ' · ' + _personaActual : ''), '#a855f7'); }
@@ -6033,6 +6050,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         };
         let _enEscanerPersonal = false;
         let _escId = null; // ID del escáner personal que está escaneando ahorita (null = escáner viejo)
+        let _procMaqActual = null; // v9.74: proceso elegido con un código máquina+proceso (ej. MQGUI4CF)
         function setEscaner_(id, persona) {
             if (persona) {
                 escaneres[id] = { ...(escaneres[id] || {}), persona, ts: Date.now() };
@@ -6042,11 +6060,11 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 _ref.child('escaneres/' + id).set(null).catch(() => { });
             }
         }
-        function setMaqEscaner_(id, maq) {
+        function setMaqEscaner_(id, maq, proc) {
             if (maq === 'Impresión') maq = null; // v9.62: modo impresión = sin máquina fija (la impresora sale de la orden)
             const dia = ymdLocal(new Date());
-            escaneres[id] = { ...(escaneres[id] || {}), maquina: maq, maqDia: dia };
-            _ref.child('escaneres/' + id).update({ maquina: maq, maqDia: dia }).catch(() => { });
+            escaneres[id] = { ...(escaneres[id] || {}), maquina: maq, maqDia: dia, proc: proc || null };
+            _ref.child('escaneres/' + id).update({ maquina: maq, maqDia: dia, proc: proc || null }).catch(() => { });
         }
         function quitarEscaner_(id) {
             if (!confirm('¿Quitar el dueño del escáner ' + id + '? Hasta que alguien escanee su código con él, no guardará persona.')) return;
@@ -6060,6 +6078,13 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 if (!silent) { showToast('📟 Escáner ' + id + ' = ' + persona, 5000); showScanFlash('📟 Escáner ' + id, '✅ Es de ' + persona, '#38bdf8'); }
                 return true;
             }
+            const mp = MACHINE_PROC_CODES[cuerpo];
+            if (mp) {
+                setMaqEscaner_(id, mp.maq, mp.etapa); render();
+                const lbl = (ACAB_STEPS.find(s => s.id === mp.etapa) || {}).label || mp.etapa;
+                if (!silent) { showToast('🏭 Escáner ' + id + ': ' + mp.maq + ' · ' + lbl, 4000); showScanFlash('🏭 ' + mp.maq, '✅ ' + lbl, '#a855f7'); }
+                return true;
+            }
             const maq = MACHINE_SCAN_CODES[cuerpo] || MACHINE_SCAN_ALIAS[cuerpo];
             if (maq) {
                 setMaqEscaner_(id, maq);
@@ -6071,9 +6096,11 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const dueno = (escaneres[id] && escaneres[id].persona) || null;
             if (!dueno && !silent) showToast('📟 El escáner ' + id + ' no tiene dueño — escanea tu código de persona (OP…) con él', 7000);
             const gP = _personaActual, gM = _maquinaActual;
+            const gProc = _procMaqActual;
             _personaActual = dueno; _maquinaActual = maqDeEscaner_(id); _enEscanerPersonal = true; _escId = id;
+            _procMaqActual = (escaneres[id] && escaneres[id].proc) || null;
             try { return handleScan(cuerpo, silent); }
-            finally { _enEscanerPersonal = false; _escId = null; _personaActual = gP; _maquinaActual = gM; saveContexto_(); render(); }
+            finally { _enEscanerPersonal = false; _escId = null; _personaActual = gP; _maquinaActual = gM; _procMaqActual = gProc; saveContexto_(); render(); }
         }
         function escaneresCfgHTML() {
             const ids = Object.keys(escaneres).sort((a, b) => (/\d/.test(a) - /\d/.test(b)) || a.localeCompare(b));
@@ -6321,6 +6348,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             if ((_cod = codigoDe_(REP_SCAN_CODES))) return sumarReposicion_(REP_SCAN_CODES[_cod], silent);
             if ((_cod = codigoDe_(ESPERA_SCAN_CODES))) return marcarEspera_(ESPERA_SCAN_CODES[_cod], silent);
             // ── -1e. Códigos de máquina / persona activa ──
+            if ((_cod = codigoDe_(MACHINE_PROC_CODES))) { const mp = MACHINE_PROC_CODES[_cod]; activarMaquina_(mp.maq, silent); _procMaqActual = mp.etapa; return true; }
             if ((_cod = codigoDe_(MACHINE_SCAN_CODES))) return activarMaquina_(MACHINE_SCAN_CODES[_cod], silent);
             if ((_cod = codigoDe_(MACHINE_SCAN_ALIAS))) return activarMaquina_(MACHINE_SCAN_ALIAS[_cod], silent);
             if ((_cod = codigoDe_(PERSON_SCAN_CODES))) return activarPersona_(PERSON_SCAN_CODES[_cod], silent);
@@ -6427,6 +6455,23 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 matches = (!esGrupo && recoverable.length > 1) ? [recoverable[0]] : recoverable;
             }
 
+            // v9.74: código SIN proceso (302001|100|P, M%W…) + escáner con máquina → la máquina decide el paso.
+            // Con I va a ese paso y arranca; con P termina ese paso (si la tarjeta estaba en otro, primero la
+            // pone ahí); sin I/P (muestra): si no está en ese paso, entra; si ya está, termina y avanza.
+            let _iniciaPorMaq = false;
+            if (!proc && _maquinaActual && _maquinaActual !== 'Preprensa') {
+                const ets = etapasDeMaq_(_maquinaActual), o0 = matches[0];
+                let et = _procMaqActual && ets.includes(_procMaqActual) ? _procMaqActual : (ets.length === 1 ? ets[0] : null);
+                if (!et && ets.length > 1) {
+                    const fl = ['impresion', ...getAcabFlow(o0), 'empaque', 'listo'], i0 = fl.indexOf(o0.etapa);
+                    et = ets.includes(o0.etapa) ? o0.etapa : (fl.slice(Math.max(i0, 0) + 1).find(x => ets.includes(x)) || null);
+                }
+                if (et) {
+                    proc = SCAN_PROC.find(p => p.etapa === et) || { pre: et.replace('acab_', '').toUpperCase(), etapa: et, label: (ACAB_STEPS.find(s => s.id === et) || {}).label || et };
+                    matches = [o0];
+                    if (!isInicio && !isPaso && o0.etapa !== et) _iniciaPorMaq = true;
+                }
+            }
             const procLabel = proc ? proc.label : (ACAB_STEPS.find(s => s.id === matches[0].etapa)?.label || matches[0].etapa);
 
             // Marca esta orden como la última escaneada con éxito — los códigos de
@@ -6435,7 +6480,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             saveUltimoItem_();
 
             // ── 4. INICIA / PAUSA / REANUDA ─────────────────────────────
-            if (isInicio) {
+            if (isInicio || _iniciaPorMaq) {
                 let actionLabel = '⏱ Iniciando', actionColor = '#60a5fa';
                 const _etapaIni = proc && proc.etapa ? proc.etapa : matches[0].etapa;
                 const _maqMal = _maquinaActual && !maqHaceEtapa_(_maquinaActual, _etapaIni);
