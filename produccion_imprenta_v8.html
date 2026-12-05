@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.74';
+        const APP_VERSION = 'v9.75';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -6297,6 +6297,24 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             }
             return true;
         }
+        // v9.75: ¿dónde quedó una orden que ya no está activa en el tablero? (Listo / Empaque / último paso)
+        function dondeQuedo_(digits, muestra) {
+            const dig = s => String(s || '').replace(/\D/g, '');
+            const esM = id => /-M$/.test(String(id || ''));
+            const fh = t => { const d = new Date(t); return d.toLocaleDateString('es', { day: '2-digit', month: 'short' }) + ' ' + d.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' }); };
+            const enTablero = orders.find(o => dig(o.id) === digits && !!o._isMuestra === !!muestra && o.etapa === 'listo');
+            const hs = historial.filter(x => dig(x.id) === digits && esM(x.id) === !!muestra).sort((a, b) => (b.ts || 0) - (a.ts || 0))[0];
+            const mv = moveLog.find(m => dig(m.ordId) === digits && esM(m.ordId) === !!muestra);
+            const titulo = (enTablero && enTablero.titulo) || (hs && hs.titulo) || (mv && mv.titulo) || '';
+            if (mv && (!hs || (mv.ts || 0) > (hs.ts || 0))) {
+                if (mv.to === 'listo') return { icono: '✅', txt: 'ya está en LISTO (desde ' + fh(mv.ts) + ')', color: '#4ade80', titulo };
+                if (mv.to === 'empaque') return { icono: '📦', txt: 'ya está en EMPAQUE (desde ' + fh(mv.ts) + ')', color: '#14b8a6', titulo };
+                const lbl = (ACAB_STEPS.find(s => s.id === mv.to) || ETAPAS.find(s => s.id === mv.to) || {}).label || mv.to;
+                return { icono: '📍', txt: 'ya no está en el tablero — la última vez estaba en ' + lbl + ' (' + fh(mv.ts) + ')', color: '#f59e0b', titulo };
+            }
+            if (hs || enTablero) return { icono: '✅', txt: 'ya está en LISTO' + (hs && hs.ts ? ' (desde ' + fh(hs.ts) + ')' : ''), color: '#4ade80', titulo };
+            return null;
+        }
         let _ultLectura = { k: '', t: 0 };   // v9.59: anti doble lectura
         let _forzarPasa = { k: '', t: 0 };   // v9.59: segunda P = pasar aunque otro siga trabajando
         const sufEsc_ = () => _escId ? '~' + _escId : '';
@@ -6442,6 +6460,15 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 // Recuperar órdenes válidas aunque estén en otra etapa o sean muestra/no-muestra
                 const recoverable = proc ? anyMatch.filter(x => !x._merged && x.etapa !== 'listo') : [];
                 if (!recoverable.length) {
+                    // v9.75: si ya está en Listo o en Empaque (su fila ya salió de las hojas), decirlo claro
+                    const donde = dondeQuedo_(digits6, scanMuestra);
+                    if (donde && !silent) {
+                        scanLog.unshift({ ts: Date.now(), raw, codigo: ordId, proceso: proc ? proc.label : '—', razon: donde.txt });
+                        if (scanLog.length > 200) scanLog = scanLog.slice(0, 200);
+                        showToast(donde.icono + ' ' + (scanMuestra ? 'Muestra ' : 'Orden ') + digits6 + ' ' + donde.txt + (donde.titulo ? ' · ' + donde.titulo.substring(0, 30) : ''), 8000);
+                        showScanFlash(donde.titulo || digits6, donde.icono + ' ' + donde.txt, donde.color);
+                        return false;
+                    }
                     const razon = anyMatch.length
                         ? 'Existe pero filtrada: ' + anyMatch.map(x => x.id + ' etapa=' + x.etapa + (x._merged ? ' MERGED' : '') + (x._isMuestra ? ' MUESTRA' : '')).join(', ')
                         : 'No existe en el tablero (digits=' + digits6 + ')';
