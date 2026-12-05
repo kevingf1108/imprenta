@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.72';
+        const APP_VERSION = 'v9.73';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -2427,6 +2427,11 @@
                         if (!mv && etapaMap[o.id]) delete etapaMap[o.id];
                         if (mv) etapaMap[o.id] = et;
                         if (o.etapa !== et) callScript(result, et, o.etapa);
+                    } else if (etapaMap[o.id] === 'empaque' && !o._isMuestra && o._fromSheets && String(o.etapa || '').startsWith('acab_') && o.tipo === 'union_result') {
+                        // v9.73: la app la tenía en Empaque pero su fila REGRESÓ a "Acabado org" con una etapa
+                        // de acabados (alguien la regresó a mano porque se fue a Empacado por error) — manda
+                        // la hoja; si no, el sync la volvía a mandar a Empacado (caso 302001, 4-dic).
+                        etapaMap[o.id] = o.etapa; result = o;
                     } else if (o.etapa === 'listo' && etapaMap[o.id]) {
                         delete etapaMap[o.id]; result = o;
                     } else if (etapaMap[o.id] && o.etapa !== 'listo' && !o._listoInSheets) {
