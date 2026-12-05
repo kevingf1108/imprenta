@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.71';
+        const APP_VERSION = 'v9.72';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -2974,6 +2974,8 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             etapaMap[_dragId] = colId;
             logMove(orders[idx], fromEtapa, colId, 'arrastre');
             if (colId === 'listo') { delete etapaMap[_dragId]; clearOrderTimers(_dragId); pushHistorial(orders[idx]); }
+            // v9.72: regresar una tarjeta = ese paso no se hizo → cancelar sus tiempos abiertos (ej. pruebas)
+            else if (toIdx < fromIdx && Object.keys(_scanTimers).some(k => esTimerDe_(k, _dragId))) { clearOrderTimers(_dragId); showToast('⏱ Se cancelaron los tiempos abiertos de esta orden (la regresaste de paso)', 5000); }
             callScript(orders[idx], colId, fromEtapa);
             seguirHermano_(_dragId, colId);
             (colId === 'listo' ? saveS() : saveBoard());
@@ -5713,6 +5715,8 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             etapaMap[id] = flow[ni].id;
             logMove(orders[idx], fromEtapa, flow[ni].id, 'boton');
             if (flow[ni].id === 'listo') { delete etapaMap[id]; clearOrderTimers(id); pushHistorial(orders[idx]); }
+            // v9.72: regresar con ◀ = ese paso no se hizo → cancelar sus tiempos abiertos (ej. pruebas)
+            else if (dir < 0 && Object.keys(_scanTimers).some(k => esTimerDe_(k, id))) { clearOrderTimers(id); showToast('⏱ Se cancelaron los tiempos abiertos de esta orden (la regresaste de paso)', 5000); }
             callScript(orders[idx], flow[ni].id, fromEtapa);
             seguirHermano_(id, flow[ni].id);
             (flow[ni].id === 'listo' ? saveS() : saveBoard());
