@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.75';
+        const APP_VERSION = 'v9.76';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -806,7 +806,11 @@
             }
             return !!o.grupoId && _perfCache.set.has(String(o.grupoId));
         }
+        // v9.76 (Kevin, orden 30133): los separadores solo llevan Plastificado y Corte Inicial (luego Empaque).
+        // Si una tarjeta ya está en otro paso de acabados, se le deja el flujo normal para no atorarla.
+        const FLUJO_SEPARADOR = ['acab_pl', 'acab_ci'];
         function getAcabFlow(o) {
+            if (tipoProducto_(o) === 'separador' && !(String(o.etapa || '').startsWith('acab_') && !FLUJO_SEPARADOR.includes(o.etapa))) return FLUJO_SEPARADOR;
             const f = getAcabFlowBase_(o);
             if (!llevaPerforado_(o) || f.includes('acab_pf')) return f;
             const i = f.indexOf('acab_te');
@@ -1642,6 +1646,7 @@
             if (/media\s*luna/.test(t)) return 'medialuna';
             if (/calendario/.test(t)) return 'calendario';
             if (/agenda/.test(t)) return 'agenda';
+            if (/separador/.test(t)) return 'separador'; // v9.76
             return '';
         }
         function tipoProducto_(o) { return o.tipoProducto || detectProducto_([o.notas, o.titulo, o.baseTitulo].join(' ')); }
