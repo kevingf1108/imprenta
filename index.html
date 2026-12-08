@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.76';
+        const APP_VERSION = 'v9.77';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -810,6 +810,7 @@
         // Si una tarjeta ya está en otro paso de acabados, se le deja el flujo normal para no atorarla.
         const FLUJO_SEPARADOR = ['acab_pl', 'acab_ci'];
         function getAcabFlow(o) {
+            if (o && o._prueba) return ACAB_STEPS.map(s => s.id); // v9.77: orden de prueba pasa por TODO
             if (tipoProducto_(o) === 'separador' && !(String(o.etapa || '').startsWith('acab_') && !FLUJO_SEPARADOR.includes(o.etapa))) return FLUJO_SEPARADOR;
             const f = getAcabFlowBase_(o);
             if (!llevaPerforado_(o) || f.includes('acab_pf')) return f;
@@ -1208,7 +1209,7 @@
         // al motor de scheduling pueda de todos modos leer un estado ya calculado,
         // sin duplicar scheduleMachines()/calcETA() en otro lenguaje/runtime.
         function buildLiveStatus() {
-            const active = orders.filter(o => o.etapa !== 'listo' && !o._merged);
+            const active = orders.filter(o => o.etapa !== 'listo' && !o._merged && !o._prueba);
             if (!active.length) return [];
             const finishMin = scheduleMachines(orders, cfg).finishMin;
             const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
@@ -1297,7 +1298,7 @@
                 try {
                     const finishMin = scheduleMachines(orders, cfg).finishMin;
                     const patch = {};
-                    orders.filter(o => !o._merged && o.id).forEach(o => {
+                    orders.filter(o => !o._merged && o.id && !o._prueba).forEach(o => {
                         const est = estadoApiDe_(o, finishMin);
                         const k = llaveApi_(o.id), firma = JSON.stringify(est);
                         if (_estadoApiEnviado[k] === firma) return;
@@ -1334,6 +1335,7 @@
             } catch { }
         }
         function pushHistorial(o) {
+            if (o && o._prueba) return; // v9.77
             if (historial.find(h => h.id === o.id && h.ts && Date.now() - h.ts < 5000)) return;
             const entry = { id: o.id, titulo: o.titulo || o.baseTitulo || o.id, cliente: o.cliente || '', cantidad: o.cantidad || 0, tipoEncuadernacion: o.tipoEncuadernacion || '', fechaLimite: o.fechaLimite || '', urgente: !!o.urgente, fechaCreacion: o.fechaCreacion || '', etaPredicha: o.etaPredicha || '', ts: Date.now() };
             // push() en vez de reenviar todo el arreglo (ver nota en loadS()) — cada entrada se
@@ -2134,7 +2136,7 @@
         // Marca Listo=TRUE en Google Sheets cuando se avanza una orden
         // fromEtapa: etapa anterior (antes del movimiento)
         function callScript(order, toEtapa, fromEtapa) {
-            if (!cfg.scriptUrl) return;
+            if (!cfg.scriptUrl || (order && order._prueba)) return; // v9.77: la prueba no toca Sheets
             callTracking(order, toEtapa);
             // muestras — siempre quedan en M imp, solo se actualiza etapa_actual
             if (order._isMuestra && order.grupoId) {
@@ -5564,6 +5566,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         <div><div style="font-size:13px;font-weight:700;color:#38bdf8">👤 Avisar "¿Quién eres?" al iniciar sin persona</div>
         <div style="font-size:11px;color:#64748b">Prender cuando ya estén los escáneres personales. Aplica a todas las computadoras.</div></div>
       </label>
+      ${pruebaCfgHTML()}
       ${escaneresCfgHTML()}
       <span class="lbl" style="margin-top:0">Nombre de la imprenta</span>
       <input class="inp" value="${e(cfg.nombreImprenta)}" oninput="cfg.nombreImprenta=this.value;saveBoard()">
@@ -6075,6 +6078,45 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             if (!confirm('¿Quitar el dueño del escáner ' + id + '? Hasta que alguien escanee su código con él, no guardará persona.')) return;
             setEscaner_(id, null); render();
         }
+        // v9.77 (Kevin): ORDEN DE PRUEBA 999999 — para probar todos los escáneres, máquinas y personas
+        // sin tocar órdenes reales. Es una orden manual (vive en Firebase, no en Sheets) y NUNCA se
+        // manda a Sheets, Slack, historial ni a las estadísticas/calibración de tiempos.
+        const PRUEBA_ID = '999999-T';
+        function ordenPrueba_() { return orders.find(o => o.id === PRUEBA_ID); }
+        function crearOrdenPrueba_(etapa) {
+            const lejos = new Date(); lejos.setFullYear(lejos.getFullYear() + 1);
+            const base = {
+                id: PRUEBA_ID, grupoId: '999999', tipo: 'normal', _prueba: true, _fromSheets: false,
+                titulo: '🧪 PRUEBA ESCÁNERES', baseTitulo: '🧪 PRUEBA ESCÁNERES', cliente: 'Prueba',
+                cantidad: 1, paginas: 2, tabloidesSrc: 1, ppt: 8, portaPpt: 2, tipoInteriores: 'byn', gramaje: 'normal',
+                tipoEncuadernacion: 'normal', fechaLimite: ymdLocal(lejos), urgente: false,
+                notas: 'Orden de prueba: escanea con cualquier escáner/máquina. No se manda a Sheets ni cuenta en estadísticas.',
+                fechaCreacion: ymdLocal(new Date()), etapa: etapa || 'impresion',
+            };
+            clearOrderTimers(PRUEBA_ID);
+            delete etapaMap[PRUEBA_ID];
+            orders = [...orders.filter(o => o.id !== PRUEBA_ID), base];
+            saveBoard(); render();
+            showToast('🧪 Orden de prueba 999999 lista en ' + (etOf(base.etapa).label || base.etapa), 5000);
+        }
+        function quitarOrdenPrueba_() {
+            if (!confirm('¿Quitar la orden de prueba 999999 del tablero?')) return;
+            clearOrderTimers(PRUEBA_ID); delete etapaMap[PRUEBA_ID];
+            orders = orders.filter(o => o.id !== PRUEBA_ID);
+            saveBoard(); render();
+        }
+        function pruebaCfgHTML() {
+            const o = ordenPrueba_();
+            const est = o ? 'Está en <b style="color:#e2e8f0">' + e(etOf(o.etapa).label || o.etapa) + '</b>' : 'No está en el tablero';
+            return `<div style="background:#0f172a;border:1px solid #f59e0b;border-radius:10px;padding:10px 12px;margin-bottom:14px">
+        <div style="font-size:13px;font-weight:700;color:#f59e0b">🧪 Orden de prueba 999999</div>
+        <div style="font-size:11px;color:#64748b;margin-bottom:6px">Para probar escáneres, máquinas y personas. No se manda a Sheets, ni a Slack, ni cuenta en tiempos. ${est}.</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn" onclick="crearOrdenPrueba_('impresion')">${o ? '↺ Regresar a Impresión' : '➕ Crear en Impresión'}</button>
+          <button class="btn" onclick="crearOrdenPrueba_('acab_pl')">${o ? '↺ Regresar a Plastificado' : '➕ Crear en Plastificado'}</button>
+          ${o ? '<button class="btn" onclick="quitarOrdenPrueba_()" style="color:#ef4444">✕ Quitar</button>' : ''}
+        </div></div>`;
+        }
         function handleScanPersonal_(raw2, silent) {
             const id = raw2.slice(-1), cuerpo = raw2.slice(1, -1);
             const persona = PERSON_SCAN_CODES[cuerpo];
@@ -6343,6 +6385,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const tiempos = [...(oActual.tiemposReales || [])];
             tiempos.push({ etapa: fromEtapa, label: procLabel, mins, ts, maquinaFisica, persona });
             orders[idx] = { ...orders[idx], tiemposReales: tiempos };
+            if (oActual._prueba) { showToast('🧪 Prueba: ' + procLabel + ' ' + mStr(mins) + (maquinaFisica ? ' · ' + maquinaFisica : '') + (persona ? ' · 👤 ' + persona : '') + ' (no cuenta en estadísticas)', 6000); return; }
             statsHistory.push({ ordId: oActual.id, titulo: oActual.titulo || oActual.baseTitulo || oActual.id, etapa: fromEtapa, label: procLabel, mins, cantidad: oActual.cantidad || 0, hojas: oActual.tabloidesSrc || 0, paginas: oActual.paginas || 0, gramaje: oActual.gramaje || '', tipoInteriores: oActual.tipoInteriores || '', tamano: oActual.tamano || '', maquina: oActual.maquina || '', maquinaFisica, persona, ts });
             statsHistory = trimByAge(statsHistory, cfg.retencionStatsMeses);
             autoCalibrate();
@@ -6440,13 +6483,13 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             let matches;
             if (esGrupo && prefix5.length >= 5) {
                 // Pasos de unión: busca todo el grupo por primeros 5 dígitos
-                matches = orders.filter(x => !x._merged && x.etapa !== 'listo' &&
+                matches = orders.filter(x => !x._merged && (x.etapa !== 'listo' || x._prueba) &&
                     (scanMuestra ? !!x._isMuestra : !x._isMuestra) &&
                     ((x.grupoId && x.grupoId.toString().replace(/\D/g, '').startsWith(prefix5)) ||
                         x.id.replace(/\D/g, '').startsWith(prefix5)));
             } else {
                 // Pasos individuales: coincidencia por 6 dígitos exactos (id o grupoId)
-                matches = orders.filter(x => !x._merged && x.etapa !== 'listo' &&
+                matches = orders.filter(x => !x._merged && (x.etapa !== 'listo' || x._prueba) &&
                     (scanMuestra ? !!x._isMuestra : !x._isMuestra) &&
                     (x.id.replace(/\D/g, '') === digits6 ||
                         (x.grupoId && x.grupoId.toString().replace(/\D/g, '') === digits6)));
@@ -6503,6 +6546,11 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                     matches = [o0];
                     if (!isInicio && !isPaso && o0.etapa !== et) _iniciaPorMaq = true;
                 }
+            }
+            // v9.77: orden de prueba + escáner SIN máquina (impresión) → la I/P es de Impresión (si estaba
+            // en otro lado, primero regresa a Impresión) — así se prueba también a Hector, Noriko, Adolfo, Sara.
+            if (!proc && !_maquinaActual && matches[0]._prueba && (isInicio || isPaso)) {
+                proc = SCAN_PROC.find(p => p.etapa === 'impresion'); matches = [matches[0]];
             }
             const procLabel = proc ? proc.label : (ACAB_STEPS.find(s => s.id === matches[0].etapa)?.label || matches[0].etapa);
 
@@ -6669,7 +6717,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 }
                 callScript(orders[idx], nextStep.id, fromEtapa);
                 seguirHermano_(o.id, nextStep.id);
-                if (proc && proc.logScan) fetchLastSalidaRow(proc.label);
+                if (proc && proc.logScan && !o._prueba) fetchLastSalidaRow(proc.label);
                 movedLabels.push(nextStep.label);
             });
 
