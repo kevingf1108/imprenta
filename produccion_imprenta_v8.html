@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.79';
+        const APP_VERSION = 'v9.80';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -6486,7 +6486,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             if ((_cod = codigoDe_(PERSON_SCAN_CODES))) return activarPersona_(PERSON_SCAN_CODES[_cod], silent);
             // ── 0. Prefijos especiales: solo mandan última fila a Sheets ──
             const logPre = SCAN_LOG_PRE.find(p => raw2.startsWith(p));
-            if (logPre) { sendScanToSheets(raw2); return true; }
+            if (logPre) return escaneoEmpacado_(raw2, logPre, silent); // v9.80: revisa la orden antes de mandarlo
             // ── 0b. Prefijos de máquina: F%W, P%W, O%W, IM%W → log maquinas ──
             const maqPre = MAQ_SCAN_PRE.find(p => raw2.startsWith(p));
             if (maqPre) { sendMaqScanToSheets(raw2); return true; }
@@ -6820,14 +6820,59 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         }
 
 
-        function sendScanToSheets(scanStr) {
+        // v9.80 (Kevin, incidente 30294/30266 del 10-dic): los códigos de la hoja de atrás (T = listo para
+        // empaque, HE/KE/AD/DI/IS) se mandaban al Excel "Empacado" sin revisar nada, y de ahí se avisaba
+        // "empacada" aunque la orden siguiera en acabados. Ahora:
+        //  - si la orden está en el tablero y todavía NO llegó a su último paso (ni a Empaque/Listo), NO se
+        //    manda: aviso en rojo; escanearlo OTRA VEZ (después de 3 s y antes de 1 min) lo manda de todos modos.
+        //  - si no está en el tablero (ya salió, o no existe) se manda como siempre.
+        //  - cada lectura queda en Firebase imprenta/scanEmpacadoLog con quién, qué escáner, en qué paso iba y
+        //    si se mandó o se bloqueó; al Excel se le agrega el parámetro "quien" (el script puede ignorarlo).
+        let _confirmaEmpacado = { k: '', t: 0 };
+        function escaneoEmpacado_(raw2, pre, silent) {
+            const resto = raw2.slice(pre.length);
+            const muestra = /^M(%W)?\d/.test(resto);
+            let nums = (resto.match(/\d{5,}/) || [''])[0];
+            if (nums.length > 7 && nums.endsWith('0013')) nums = nums.slice(0, -4);
+            const dig = nums.slice(0, 7);
+            const dg = x => String(x || '').replace(/\D/g, '');
+            const enTablero = dig ? orders.filter(o => !o._merged && !o._prueba && !!o._isMuestra === muestra &&
+                (dg(o.id) === dig || dg(o.grupoId) === dig)) : [];
+            const pendientes = enTablero.filter(o => {
+                if (o.etapa === 'empaque' || o.etapa === 'listo') return false;
+                const fl = getAcabFlow(o);
+                return !(fl.length && o.etapa === fl[fl.length - 1]);
+            });
+            const quien = _personaActual || '';
+            const reg = { ts: Date.now(), raw: raw2, codigo: pre, orden: dig || '', muestra, persona: quien || null, esc: _escId || null,
+                etapa: enTablero.length ? enTablero.map(o => o.etapa).join(',') : 'no-en-tablero' };
+            const k = (_escId || '') + '|' + raw2, ahora = Date.now();
+            const confirma = pendientes.length && _confirmaEmpacado.k === k && ahora - _confirmaEmpacado.t >= 3000 && ahora - _confirmaEmpacado.t < 60000;
+            if (pendientes.length && !confirma) {
+                _confirmaEmpacado = { k, t: ahora };
+                const o = pendientes[0];
+                const paso = (ACAB_STEPS.find(x => x.id === o.etapa) || ETAPAS.find(x => x.id === o.etapa) || {}).label || o.etapa;
+                const fl = getAcabFlow(o), falta = fl.slice(Math.max(fl.indexOf(o.etapa), 0)).map(sid => (ACAB_STEPS.find(x => x.id === sid) || {}).label || sid);
+                _ref.child('scanEmpacadoLog').push({ ...reg, resultado: 'bloqueado' }).catch(() => { });
+                if (!silent) {
+                    showToast('⚠️ NO se mandó a empaque: "' + (o.titulo || dig) + '" sigue en ' + paso + (falta.length ? ' (le falta: ' + falta.join(' → ') + ')' : '') + '. Si de verdad ya está lista, escanea este código OTRA VEZ.', 12000);
+                    showScanFlash(o.titulo || dig, '⚠️ Sigue en ' + paso + ' — NO se mandó', '#ef4444');
+                }
+                return false;
+            }
+            if (confirma) _confirmaEmpacado = { k: '', t: 0 };
+            _ref.child('scanEmpacadoLog').push({ ...reg, resultado: confirma ? 'enviado-confirmado' : 'enviado' }).catch(() => { });
+            sendScanToSheets(raw2, quien);
+            return true;
+        }
+        function sendScanToSheets(scanStr, quien) {
             const url = cfg.scanLogUrl || cfg.scriptUrl;
             if (!url) { showToast('⚠️ Configura URL del script en ⚙️ Configuración'); return; }
             const clean = scanStr.replace(/%W/g, '|');
             showToast('⏳ Registrando en hoja...', 3500);
             const ctrl = new AbortController();
             const tid = setTimeout(() => ctrl.abort(), 12000);
-            fetch(scriptURLBase(url, 'scan=' + encodeURIComponent(clean)), { signal: ctrl.signal })
+            fetch(scriptURLBase(url, 'scan=' + encodeURIComponent(clean) + (quien ? '&quien=' + encodeURIComponent(quien) : '')), { signal: ctrl.signal })
                 .then(r => { clearTimeout(tid); return r.text(); })
                 .then(txt => {
                     const ok = txt && !txt.toUpperCase().includes('ERROR');
