@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.80';
+        const APP_VERSION = 'v9.81';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -1609,7 +1609,97 @@
         // daba por terminadas. Cada mitad tiene que confirmarse Listo por separado, con su
         // propio escaneo — Empaque sigue siendo automático porque ahí no se pierde nada
         // (las dos mitades de verdad llegan juntas a esa mesa).
+        // v9.81 (Kevin: "las órdenes que tienen pareja también salgan, a veces se queda ahí la portada o
+        // interiores"): en Acabado org la portada y el interior son renglones separados (302941 / 302942),
+        // no int_sub/port_sub, y la hoja de Docket trae código SIN proceso → solo se movía la pieza escaneada.
+        // Pareja = mismos 5 primeros dígitos + mismo nombre (igual que forzarAListo_). Desde el primer paso de
+        // UNIÓN (Hotmelt / Mesa de Trabajo / Engrapado / Espiral, y Corte Final, Termo, Empaque, Listo) van
+        // pegadas: si una pieza llega ahí, la otra llega también (nunca se regresa a una que va más adelante).
+        let _parejaSkip = new Set();
+        const llavePareja_ = o => (o._isMuestra ? 'M' : '') + String(o.grupoId || o.id).replace(/\D/g, '').slice(0, 5) + '|' +
+            String(o.baseTitulo || o.titulo || '').replace(/^(PORT|INT)\s*[—-]\s*/i, '').replace(/^M\s*·\s*/, '').trim().toLowerCase();
+        const esPiezaPareja_ = x => x && !x._merged && !x._prueba && x.tipo !== 'int_sub' && x.tipo !== 'port_sub';
+        const pasosJuntos_ = o => new Set([...pasosUnion_(o.tipoEncuadernacion || 'normal'), 'empaque', 'listo']);
+        function moverPieza_(i, nuevaEtapa, mecanismo) {
+            const x = orders[i], from = x.etapa;
+            clearOrderTimers(x.id);
+            orders[i] = { ...x, etapa: nuevaEtapa };
+            if (nuevaEtapa === 'listo') { delete etapaMap[x.id]; pushHistorial(orders[i]); } else etapaMap[x.id] = nuevaEtapa;
+            logMove(orders[i], from, nuevaEtapa, mecanismo);
+            callScript(orders[i], nuevaEtapa, from);
+        }
+        // ¿A qué paso tendría que subir x para alcanzar a su pareja que va en "etapa"? null = no aplica.
+        // ¿x ya está (o estaría en "etapa") en la zona de unión de SU flujo? (primer paso de unión en adelante)
+        function enZonaUnion_(x, etapa) {
+            if (etapa === 'empaque' || etapa === 'listo') return true;
+            if (!isAcabEtapa(etapa)) return false;
+            const fl = getAcabFlow(x), u0 = fl.indexOf(pasosUnion_(x.tipoEncuadernacion || 'normal')[0]), i = fl.indexOf(etapa);
+            return u0 >= 0 && i >= u0;
+        }
+        function destinoPareja_(x, etapa) {
+            if (!enZonaUnion_(x, etapa)) return null;
+            return etapaRank({ ...x, etapa }) > etapaRank(x) ? etapa : null;
+        }
+        function seguirPareja_(orderId, nuevaEtapa) {
+            const o = orders.find(x => x.id === orderId);
+            if (!esPiezaPareja_(o)) return 0;
+            const k = llavePareja_(o); let n = 0;
+            orders.forEach((x, i) => {
+                if (x.id === o.id || _parejaSkip.has(x.id) || !esPiezaPareja_(x) || x.etapa === 'listo' || llavePareja_(x) !== k) return;
+                const dest = destinoPareja_(x, nuevaEtapa);
+                if (!dest) return;
+                moverPieza_(i, dest, 'sigue-a-pareja'); n++;
+            });
+            if (n) showToast('🔗 Su pareja (portada/interior) también se movió a ' + (etOf(nuevaEtapa).label || nuevaEtapa), 5000);
+            return n;
+        }
+        // Parejas que YA se quedaron atrás (antes de v9.81) — se juntan con un botón en ⚙️, no solas en
+        // cada compu (si no, todas las computadoras mandarían el mismo movimiento a la hoja a la vez).
+        function parejasAtoradas_() {
+            const grupos = {};
+            orders.forEach(x => { if (esPiezaPareja_(x)) (grupos[llavePareja_(x)] = grupos[llavePareja_(x)] || []).push(x); });
+            const hoy = Date.now(), salieron = {};
+            historial.forEach(h => { if (h && h.ts && hoy - h.ts < 45 * 86400000) { const o = { id: h.id, grupoId: h.id, titulo: h.titulo, _isMuestra: /-M$/.test(h.id) }; salieron[llavePareja_(o)] = salieron[llavePareja_(o)] || []; salieron[llavePareja_(o)].push(h); } });
+            const res = [];
+            Object.entries(grupos).forEach(([k, piezas]) => {
+                piezas.forEach(x => {
+                    if (x.etapa === 'listo') return;
+                    let dest = null, porQue = '';
+                    piezas.forEach(y => {
+                        if (y === x) return;
+                        const d = destinoPareja_(x, y.etapa);
+                        if (d && (!dest || etapaRank({ ...x, etapa: d }) > etapaRank({ ...x, etapa: dest }))) { dest = d; porQue = y.id + ' ya está en ' + (etOf(y.etapa).label || y.etapa); }
+                    });
+                    // Su pareja ya salió a Listo y esta pieza ya está en la zona de unión → también debe salir
+                    const hs = (salieron[k] || []).filter(h => h.id !== x.id && !orders.some(o => o.id === h.id && o.etapa !== 'listo'));
+                    if (hs.length && enZonaUnion_(x, dest || x.etapa)) { dest = 'listo'; porQue = hs[0].id + ' ya salió (Listo ' + new Date(hs[0].ts).toLocaleDateString('es', { day: '2-digit', month: 'short' }) + ')'; }
+                    if (dest) res.push({ id: x.id, titulo: x.titulo || x.baseTitulo || x.id, de: x.etapa, a: dest, porQue });
+                });
+            });
+            return res;
+        }
+        function juntarParejas_() {
+            const sel = [...document.querySelectorAll('.chk-pareja:checked')].map(c => c.value);
+            if (!sel.length) return;
+            if (!confirm('¿Mover ' + sel.length + ' pieza(s) para alcanzar a su pareja?')) return;
+            const lista = parejasAtoradas_().filter(p => sel.includes(p.id));
+            lista.forEach(p => { const i = orders.findIndex(x => x.id === p.id); if (i >= 0) moverPieza_(i, p.a, 'juntar-pareja'); });
+            saveS(); render();
+            showToast('🔗 Listo: ' + lista.length + ' pieza(s) alcanzaron a su pareja', 5000);
+        }
+        function parejasCfgHTML() {
+            const L = parejasAtoradas_();
+            if (!L.length) return '';
+            return `<div style="background:#0f172a;border:1px solid #22d3ee;border-radius:10px;padding:10px 12px;margin-bottom:14px">
+        <div style="font-size:13px;font-weight:700;color:#22d3ee">🔗 Parejas que se quedaron atrás (${L.length})</div>
+        <div style="font-size:11px;color:#64748b;margin-bottom:6px">Portada o interior que se quedó en un paso anterior aunque su pareja ya avanzó (o ya salió). Desde ahora se mueven juntas solas; estas son las de antes.</div>
+        <div style="max-height:260px;overflow:auto">${L.map(p => `<label style="display:flex;gap:8px;align-items:flex-start;padding:4px 0;border-top:1px solid #1e293b;font-size:12px;cursor:pointer">
+          <input type="checkbox" class="chk-pareja" value="${e(p.id)}" checked style="margin-top:2px">
+          <span style="flex:1"><b style="color:#e2e8f0">${e(p.id)}</b> ${e(String(p.titulo).substring(0, 40))}<br><span style="color:#94a3b8">${e(etOf(p.de).label || p.de)} → <b style="color:#22d3ee">${e(etOf(p.a).label || p.a)}</b> · ${e(p.porQue)}</span></span></label>`).join('')}</div>
+        <button class="btn" style="margin-top:8px" onclick="juntarParejas_()">🔗 Juntar las palomeadas</button></div>`;
+        }
         function seguirHermano_(orderId, nuevaEtapa) {
+            seguirPareja_(orderId, nuevaEtapa); // v9.81
             if (nuevaEtapa === 'listo') return;
             const idx = orders.findIndex(o => o.id === orderId);
             if (idx < 0) return;
@@ -5619,6 +5709,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         <div><div style="font-size:13px;font-weight:700;color:#38bdf8">👤 Avisar "¿Quién eres?" al iniciar sin persona</div>
         <div style="font-size:11px;color:#64748b">Prender cuando ya estén los escáneres personales. Aplica a todas las computadoras.</div></div>
       </label>
+      ${parejasCfgHTML()}
       ${pruebaCfgHTML()}
       ${escaneresCfgHTML()}
       <span class="lbl" style="margin-top:0">Nombre de la imprenta</span>
@@ -6456,6 +6547,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             autoCalibrate();
         }
         function handleScan(raw, silent) {
+            _parejaSkip = new Set();
             const raw2 = raw.trim().toUpperCase();
             // v9.55: escáner personal → "Z" + código + ID del escáner
             if (!_enEscanerPersonal && raw2.length >= 4 && raw2[0] === 'Z' && /[A-Z0-9]$/.test(raw2)) return handleScanPersonal_(raw2, silent);
@@ -6627,6 +6719,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             // reposición/esperando portada-interior (ver arriba) se aplican a ella.
             _ultimoItemEscaneadoId = matches[0].id;
             saveUltimoItem_();
+            _parejaSkip = new Set(matches.map(o => o.id)); // v9.81: las que ya se mueven en este escaneo no se mueven otra vez como pareja
 
             // ── 4. INICIA / PAUSA / REANUDA ─────────────────────────────
             if (isInicio || _iniciaPorMaq) {
@@ -6659,6 +6752,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                             orders[idx] = { ...orders[idx], etapa: proc.etapa };
                             etapaMap[o.id] = proc.etapa;
                             logMove(o, o.etapa, proc.etapa, 'escaneo-inicio', { maquina: _maquinaActual, persona: _personaActual });
+                            seguirPareja_(o.id, proc.etapa); // v9.81
                         }
                         actionLabel = '⏱ Iniciando'; actionColor = '#60a5fa';
                     } else if (!ex.paused) {
@@ -6682,6 +6776,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                         conteoInfo = ' — contando ' + (+orders[idxCE].piezasEmpacadas || 0) + '/' + (+orders[idxCE].cantidad || '?');
                     }
                 });
+                _parejaSkip = new Set();
                 saveTimers(); saveBoard(); render();
                 if (!silent) {
                     showToast(actionLabel + ' ' + procLabel + ': ' + matches.map(o => o.titulo.substring(0, 15)).join(', ') + conteoInfo);
@@ -6794,6 +6889,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             // el código otra vez, para que no se cargue a quien escaneó al último (escáner compartido).
             const _personaQueSalio = _personaActual;
             if (_personaActual) { _personaActual = null; saveContexto_(); }
+            _parejaSkip = new Set();
             (_tocoLogsFull ? saveS() : saveBoard());
             render();
             const nextLbl = movedLabels[0] || '';
