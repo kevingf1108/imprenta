@@ -487,6 +487,49 @@
             font-size: 15px
         }
 
+        /* v9.84: secciones del menú lateral */
+        .side-sec {
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: .7px;
+            color: #475569;
+            padding: 12px 9px 4px;
+            white-space: nowrap
+        }
+
+        .side-sec:first-of-type {
+            padding-top: 2px
+        }
+
+        .side-badge {
+            margin-left: auto;
+            background: #7f1d1d;
+            color: #fca5a5;
+            font-size: 10px;
+            font-weight: 800;
+            border-radius: 999px;
+            padding: 1px 7px
+        }
+
+        .fbar-grp {
+            display: flex;
+            gap: 4px;
+            align-items: center;
+            background: #0f172a;
+            border: 1px solid #1e293b;
+            border-radius: 10px;
+            padding: 4px 6px;
+            flex-wrap: wrap
+        }
+
+        .fbar-lbl {
+            font-size: 10px;
+            font-weight: 800;
+            color: #475569;
+            letter-spacing: .6px;
+            padding: 0 4px
+        }
+
         .side-label {
             overflow: hidden;
             text-overflow: ellipsis
@@ -516,6 +559,17 @@
             }
 
             .side-label {
+                display: none
+            }
+
+            .side-sec {
+                font-size: 0;
+                padding: 6px 0;
+                border-top: 1px solid #334155;
+                margin-top: 4px
+            }
+
+            .side-badge {
                 display: none
             }
         }
@@ -572,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.83';
+        const APP_VERSION = 'v9.84';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -3101,21 +3155,46 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         // "Tablero" ya cubre Impresión/Acabados/Urgentes/Muestras/Atrasadas/Pegado/Faltan pegar
         // con su propia barra de filtros arriba (ver tableroFiltroBarHTML) — antes cada una era
         // una entrada aparte en este menú, 7 filas para variantes del mismo tablero.
+        // v9.84 (Kevin: "organizar mejor la vista"): menú lateral por secciones.
+        const VISTAS_PROPIAS = new Set(['preprensa', 'maquinas']); // viven en BOARD_VIEWS pero tienen su botón en el menú
         function sideTabs_() {
             return [
-                ['kanban', '📋', 'Tablero'], ['resumen', '🏠', 'Resumen'],
-                ['kpi', '📊', 'KPIs'], ['stats', '⏱', 'Stats'], ['personas', '👤', 'Personas y máquinas'], ['salida', '📦', 'Salida del día'],
-                ['tv', '📺', 'TV'], ['scan_log', '🔍', `No encontrados${scanLog.length ? ' (' + scanLog.length + ')' : ''}`],
+                ['§', 'PRODUCCIÓN'],
+                ['kanban', '📋', 'Tablero'], ['preprensa', '🧩', 'Preprensa'], ['maquinas', '🔧', 'Máquinas'], ['salida', '📦', 'Salida del día'],
+                ['§', 'REPORTES'],
+                ['resumen', '🏠', 'Resumen'], ['kpi', '📊', 'KPIs'], ['stats', '⏱', 'Tiempos'], ['personas', '👤', 'Personas y máquinas'],
+                ['§', 'ESCÁNERES'],
+                ['escaneres', '📟', 'Escáneres'], ['scan_log', '🔍', 'No encontrados', scanLog.length],
+                ['§', 'PANTALLA'],
+                ['tv', '📺', 'TV'],
             ];
         }
         function sidebarHTML() {
-            // El botón "Tablero" se marca activo con CUALQUIER filtro de BOARD_VIEWS, no solo
-            // 'kanban' — todas esas vistas viven ahora bajo el mismo "Tablero".
-            const activo = v => v === 'kanban' ? !!BOARD_VIEWS[V] : V === v;
+            // El botón "Tablero" se marca activo con los filtros del tablero (BOARD_VIEWS), menos las vistas con botón propio.
+            const activo = v => v === 'kanban' ? (!!BOARD_VIEWS[V] && !VISTAS_PROPIAS.has(V)) : V === v;
             return `
     <div class="side-title">🖨️ ${e(cfg.nombreImprenta)}</div>
     <div class="side-ver">${APP_VERSION}</div>
-    ${sideTabs_().map(([v, ic, l]) => `<button class="side-btn${activo(v) ? ' on' : ''}" title="${e(l)}" onclick="setV('${v}')"><span class="side-ic">${ic}</span><span class="side-label">${e(l)}</span></button>`).join('')}`;
+    ${sideTabs_().map(([v, ic, l, n]) => v === '§' ? `<div class="side-sec">${e(ic)}</div>` : `<button class="side-btn${activo(v) ? ' on' : ''}" title="${e(l)}" onclick="setV('${v}')"><span class="side-ic">${ic}</span><span class="side-label">${e(l)}</span>${n ? `<span class="side-badge">${n}</span>` : ''}</button>`).join('')}
+    <div style="margin-top:auto;padding-top:12px"><button class="side-btn" title="Configuración" onclick="openCfg()"><span class="side-ic">⚙️</span><span class="side-label">Configuración</span></button></div>`;
+        }
+        // v9.84: página 📟 Escáneres — todo lo de escáneres junto (antes estaba en ⚙️).
+        function escaneresPaginaHTML() {
+            return `<div style="padding:14px;max-width:1100px">
+      <div style="font-size:18px;font-weight:800;color:#f1f5f9;margin-bottom:2px">📟 Escáneres</div>
+      <div style="font-size:12px;color:#64748b;margin-bottom:14px">Dueño y máquina de cada escáner, orden de prueba y piezas que se quedaron atrás. Se ve igual en todas las computadoras.</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:14px;align-items:start">
+        <div>${escaneresCfgHTML()}</div>
+        <div>
+          ${parejasCfgHTML() || `<div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px 12px;margin-bottom:14px"><div style="font-size:13px;font-weight:700;color:#22d3ee">🔗 Parejas</div><div style="font-size:12px;color:#64748b">✅ No hay portadas ni interiores atrasados respecto a su pareja.</div></div>`}
+          ${pruebaCfgHTML()}
+          <label style="display:flex;align-items:center;gap:10px;background:#0f172a;border:1px solid ${cfg.avisoPersona ? '#38bdf8' : '#334155'};border-radius:10px;padding:10px 12px;margin-bottom:14px;cursor:pointer">
+            <input type="checkbox" ${cfg.avisoPersona ? 'checked' : ''} onchange="cfg.avisoPersona=this.checked;saveBoard();render()" style="width:18px;height:18px">
+            <div><div style="font-size:13px;font-weight:700;color:#38bdf8">👤 Avisar "¿Quién eres?" al iniciar sin persona</div>
+            <div style="font-size:11px;color:#64748b">Para escáneres sin dueño. Aplica a todas las computadoras.</div></div>
+          </label>
+        </div>
+      </div></div>`;
         }
         // v9.79 (Kevin): cambiar la fecha de entrega desde la app. Se guarda por orden (5 dígitos + nombre),
         // así cambia interior y portada juntos, y le gana a lo que diga la hoja en cada sync.
@@ -3173,7 +3252,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
       <div class="main-col">
         <div style="background:#1e293b;padding:10px 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-bottom:1px solid #334155;position:sticky;top:0;z-index:30">${hdrHTML()}</div>
         ${avisoMaquinasHTML()}
-        <div id="mc">${V === 'resumen' ? resumenDiaHTML() : V === 'kpi' ? kpiHTML() : V === 'stats' ? statsHTML() : V === 'personas' ? personasHTML() : V === 'scan_log' ? scanLogHTML() : V === 'salida' ? salidaHTML() : tableroConFiltroHTML()}</div>
+        <div id="mc">${V === 'resumen' ? resumenDiaHTML() : V === 'kpi' ? kpiHTML() : V === 'stats' ? statsHTML() : V === 'personas' ? personasHTML() : V === 'scan_log' ? scanLogHTML() : V === 'salida' ? salidaHTML() : V === 'escaneres' ? escaneresPaginaHTML() : VISTAS_PROPIAS.has(V) ? BOARD_VIEWS[V]() : tableroConFiltroHTML()}</div>
       </div>
     </div>
     ${modalId !== undefined ? modalHTML() : ''}${showCfg ? cfgHTML() : ''}${showSync ? syncHTML() : ''}${showAccesos ? accesosHTML() : ''}${avisoMaqModalHTML()}${avisoHoyModalHTML()}`;
@@ -4103,14 +4182,13 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         // TV (Todas/Impresión/Acabados/Empaque): un solo tablero, botones arriba para cambiar
         // qué se ve, en vez de una entrada de menú aparte por cada filtro.
         function tableroFiltroBarHTML() {
-            const opts = [
-                ['kanban', '📋', 'Todas'], ['imp_solo', '🖨️', 'Impresión'], ['imp_hoy', '📅', 'Imprimir hoy'], ['acab_solo', '✂️', 'Acabados'],
-                ['urgentes', '⚡', 'Urgentes'], ['muestras', '🔬', 'Muestras'], ['atrasadas', '🔴', 'Atrasadas'],
-                ['pegado', '🔥', 'Pegado'], ['faltapg', '⏳', 'Faltan por pegar'], ['maquinas', '🔧', 'Máquinas'],
-                ['preprensa', '🧩', 'Preprensa'],
-            ];
-            return `<div style="display:flex;gap:5px;flex-wrap:wrap;padding:10px 14px 0">
-    ${opts.map(([v, ic, l]) => `<button onclick="setV('${v}')" style="padding:6px 13px;border-radius:8px;border:none;cursor:pointer;font-size:12px;font-weight:700;background:${V === v ? '#3b82f6' : '#1e293b'};color:${V === v ? '#fff' : '#94a3b8'};white-space:nowrap">${ic} ${l}</button>`).join('')}
+            // v9.84: dos grupos — QUÉ área ver, y qué REVISAR (listas). Preprensa y Máquinas pasaron al menú lateral.
+            const ver = [['kanban', '📋', 'Todas'], ['imp_solo', '🖨️', 'Impresión'], ['imp_hoy', '📅', 'Imprimir hoy'], ['acab_solo', '✂️', 'Acabados'], ['muestras', '🔬', 'Muestras']];
+            const revisar = [['urgentes', '⚡', 'Urgentes'], ['atrasadas', '🔴', 'Atrasadas'], ['pegado', '🔥', 'Pegado'], ['faltapg', '⏳', 'Faltan por pegar']];
+            const b = ([v, ic, l]) => `<button onclick="setV('${v}')" style="padding:5px 11px;border-radius:7px;border:none;cursor:pointer;font-size:12px;font-weight:700;background:${V === v ? '#3b82f6' : 'transparent'};color:${V === v ? '#fff' : '#94a3b8'};white-space:nowrap">${ic} ${l}</button>`;
+            return `<div style="display:flex;gap:8px;flex-wrap:wrap;padding:10px 14px 0">
+    <div class="fbar-grp"><span class="fbar-lbl">VER</span>${ver.map(b).join('')}</div>
+    <div class="fbar-grp"><span class="fbar-lbl">REVISAR</span>${revisar.map(b).join('')}</div>
   </div>`;
         }
         // v9.62: vista Preprensa — quién está preparando qué ahorita, y qué órdenes hizo cada quien y
@@ -5717,7 +5795,8 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             ];
             return `<div class="overlay" onclick="if(event.target===this)closeCfg()">
     <div class="modal" style="max-width:620px" onclick="event.stopPropagation()">
-      <div style="display:flex;justify-content:space-between;margin-bottom:16px"><h2 style="font-size:17px;font-weight:700">⚙️ Configuración de Máquinas</h2><button class="bico" onclick="closeCfg()" style="font-size:20px;color:#94a3b8">✕</button></div>
+      <div style="display:flex;justify-content:space-between;margin-bottom:16px"><h2 style="font-size:17px;font-weight:700">⚙️ Configuración</h2><button class="bico" onclick="closeCfg()" style="font-size:20px;color:#94a3b8">✕</button></div>
+      <div style="font-size:11px;font-weight:800;color:#475569;letter-spacing:.6px;margin:0 0 6px">💻 ESTA COMPUTADORA</div>
       <label style="display:flex;align-items:center;gap:10px;background:#0f172a;border:1px solid ${esCompuImpresion_() ? '#fb923c' : '#334155'};border-radius:10px;padding:10px 12px;margin-bottom:14px;cursor:pointer">
         <input type="checkbox" ${esCompuImpresion_() ? 'checked' : ''} onchange="setCompuImpresion_(this.checked)" style="width:18px;height:18px">
         <div><div style="font-size:13px;font-weight:700;color:#fb923c">🖨️ Esta computadora es la de impresión</div>
@@ -5728,14 +5807,8 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         <div><div style="font-size:13px;font-weight:700;color:#c084fc">✂️ Esta computadora es la de acabados</div>
         <div style="font-size:11px;color:#64748b">Podrá marcar máquinas de ACABADOS y empaque fuera o en mantenimiento (en 🔧 Máquinas). Se guarda solo en esta computadora.</div></div>
       </label>
-      <label style="display:flex;align-items:center;gap:10px;background:#0f172a;border:1px solid ${cfg.avisoPersona ? '#38bdf8' : '#334155'};border-radius:10px;padding:10px 12px;margin-bottom:14px;cursor:pointer">
-        <input type="checkbox" ${cfg.avisoPersona ? 'checked' : ''} onchange="cfg.avisoPersona=this.checked;saveBoard();render()" style="width:18px;height:18px">
-        <div><div style="font-size:13px;font-weight:700;color:#38bdf8">👤 Avisar "¿Quién eres?" al iniciar sin persona</div>
-        <div style="font-size:11px;color:#64748b">Prender cuando ya estén los escáneres personales. Aplica a todas las computadoras.</div></div>
-      </label>
-      ${parejasCfgHTML()}
-      ${pruebaCfgHTML()}
-      ${escaneresCfgHTML()}
+      <div style="font-size:11px;color:#64748b;background:#0f172a;border:1px dashed #334155;border-radius:8px;padding:8px 10px;margin-bottom:14px">📟 Escáneres, orden de prueba y parejas ahora están en <b style="color:#38bdf8;cursor:pointer" onclick="closeCfg();setV('escaneres')">📟 Escáneres</b> (menú de la izquierda).</div>
+      <div style="font-size:11px;font-weight:800;color:#475569;letter-spacing:.6px;margin:4px 0 6px">🏭 IMPRENTA</div>
       <span class="lbl" style="margin-top:0">Nombre de la imprenta</span>
       <input class="inp" value="${e(cfg.nombreImprenta)}" oninput="cfg.nombreImprenta=this.value;saveBoard()">
       <div class="g2">
