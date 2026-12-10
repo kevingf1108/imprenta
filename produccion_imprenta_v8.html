@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.78';
+        const APP_VERSION = 'v9.79';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -807,8 +807,9 @@
             return !!o.grupoId && _perfCache.set.has(String(o.grupoId));
         }
         // v9.76 (Kevin, orden 30133): los separadores solo llevan Plastificado y Corte Inicial (luego Empaque).
+        // v9.79 (Kevin, orden 30237): Plastificado, Corte, Termo y Empaque.
         // Si una tarjeta ya está en otro paso de acabados, se le deja el flujo normal para no atorarla.
-        const FLUJO_SEPARADOR = ['acab_pl', 'acab_ci'];
+        const FLUJO_SEPARADOR = ['acab_pl', 'acab_ci', 'acab_te'];
         function getAcabFlow(o) {
             if (o && o._prueba) return ACAB_STEPS.map(s => s.id); // v9.77: orden de prueba pasa por TODO
             if (tipoProducto_(o) === 'separador' && !(String(o.etapa || '').startsWith('acab_') && !FLUJO_SEPARADOR.includes(o.etapa))) return FLUJO_SEPARADOR;
@@ -1021,6 +1022,7 @@
         // v9.55: escáneres personales (Zebra DS2278, uno por persona). escaneres/<ID> = { persona, ts }.
         let escaneres = {};
         let preprensaLog = [];
+        let fechasEntrega = {}; // v9.79: imprenta/fechasEntrega/<llave> = { fecha, original, ts } — fecha cambiada en la app
         let restauradas = {}; // v9.69: imprenta/restauradas/<grupoId> = ts — "♻️ Restaurar" ignora el historial anterior a ese momento // v9.62: imprenta/preprensaLog (push) = { ts, ini, ord, muestra, titulo, persona, mins }
         const IMP_STEPS = new Set(['iib', 'iic', 'ip']);
         const ESTADOS_MAQ = { mant: { label: 'En mantenimiento', icon: '🔧', color: '#f59e0b' }, fuera: { label: 'Fuera de servicio', icon: '🔴', color: '#ef4444' } };
@@ -1160,6 +1162,7 @@
                     cargarTimers_(data.scanTimers, firstLoad);
                     preprensaLog = Object.values(data.preprensaLog || {}).filter(Boolean);
                     restauradas = data.restauradas || {};
+                    fechasEntrega = data.fechasEntrega || {};
                     // Restaurar órdenes manuales (union_results) guardadas en Firebase
                     const rawMO = data.manualOrders;
                     if (rawMO) {
@@ -1214,6 +1217,7 @@
         // al motor de scheduling pueda de todos modos leer un estado ya calculado,
         // sin duplicar scheduleMachines()/calcETA() en otro lenguaje/runtime.
         function buildLiveStatus() {
+            aplicarFechasEntrega_(); // v9.79
             const active = orders.filter(o => o.etapa !== 'listo' && !o._merged && !o._prueba);
             if (!active.length) return [];
             const finishMin = scheduleMachines(orders, cfg).finishMin;
@@ -1301,6 +1305,7 @@
             _estadoApiTimer = setTimeout(() => {
                 if (!_fbReady) return;
                 try {
+                    aplicarFechasEntrega_(); // v9.79
                     const finishMin = scheduleMachines(orders, cfg).finishMin;
                     const patch = {};
                     orders.filter(o => !o._merged && o.id && !o._prueba).forEach(o => {
@@ -3022,7 +3027,49 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
     <div class="side-ver">${APP_VERSION}</div>
     ${sideTabs_().map(([v, ic, l]) => `<button class="side-btn${activo(v) ? ' on' : ''}" title="${e(l)}" onclick="setV('${v}')"><span class="side-ic">${ic}</span><span class="side-label">${e(l)}</span></button>`).join('')}`;
         }
+        // v9.79 (Kevin): cambiar la fecha de entrega desde la app. Se guarda por orden (5 dígitos + nombre),
+        // así cambia interior y portada juntos, y le gana a lo que diga la hoja en cada sync.
+        const llaveFecha_ = o => (o._isMuestra ? 'M' : '') + String(o.grupoId || o.id).replace(/\D/g, '').slice(0, 5) + '_' + String(o.baseTitulo || o.titulo || '').trim().toLowerCase().replace(/[^a-z0-9áéíóúñü]+/g, '-').slice(0, 60);
+        function aplicarFechasEntrega_() {
+            if (!fechasEntrega || !Object.keys(fechasEntrega).length) return;
+            orders.forEach((o, i) => {
+                const f = fechasEntrega[llaveFecha_(o)];
+                if (f && f.fecha && o.fechaLimite !== f.fecha) orders[i] = { ...o, _fechaHoja: o._fechaHoja || o.fechaLimite || '', fechaLimite: f.fecha };
+            });
+        }
+        function cambiarFechaEntrega_(id) {
+            const o = orders.find(x => x.id === id); if (!o) return;
+            const v = (document.getElementById('f_dl_cambio') || {}).value || '';
+            if (!v) { alert('Elige una fecha'); return; }
+            const k = llaveFecha_(o);
+            const original = (fechasEntrega[k] && fechasEntrega[k].original) || o._fechaHoja || o.fechaLimite || '';
+            fechasEntrega[k] = { fecha: v, original, ts: Date.now(), titulo: o.baseTitulo || o.titulo || '' };
+            _ref.child('fechasEntrega/' + k).set(fechasEntrega[k]).catch(() => { });
+            aplicarFechasEntrega_(); saveBoard();
+            showToast('📅 Nueva fecha de entrega: ' + fDate(v) + ' — ' + (o.baseTitulo || o.titulo || ''), 5000);
+            render();
+        }
+        function quitarFechaEntrega_(id) {
+            const o = orders.find(x => x.id === id); if (!o) return;
+            const k = llaveFecha_(o), f = fechasEntrega[k];
+            delete fechasEntrega[k];
+            _ref.child('fechasEntrega/' + k).set(null).catch(() => { });
+            orders = orders.map(x => llaveFecha_(x) === k ? { ...x, fechaLimite: x._fechaHoja || (f && f.original) || x.fechaLimite, _fechaHoja: undefined } : x);
+            saveBoard(); showToast('↺ Se regresó a la fecha de la hoja', 4000); render();
+        }
+        function fechaEntregaHTML_(ord) {
+            const f = fechasEntrega[llaveFecha_(ord)];
+            return `<div style="background:#0f172a;border:1px solid ${f ? '#f59e0b' : '#334155'};border-radius:10px;padding:10px 12px;margin:-4px 0 14px">
+        <div style="font-size:12px;font-weight:700;color:#f59e0b;margin-bottom:6px">📅 Fecha de entrega ${f ? '<span style="color:#94a3b8;font-weight:600">(cambiada en la app · la hoja decía ' + e(f.original ? fDate(f.original) : '—') + ')</span>' : ''}</div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <input class="inp" id="f_dl_cambio" type="date" value="${e(ord.fechaLimite || '')}" style="max-width:170px;margin:0">
+          <button class="btn" onclick="cambiarFechaEntrega_('${e(ord.id)}')">Guardar fecha</button>
+          ${f ? `<button class="btn" onclick="quitarFechaEntrega_('${e(ord.id)}')" style="color:#94a3b8">↺ Usar la de la hoja</button>` : ''}
+        </div>
+        <div style="font-size:10.5px;color:#64748b;margin-top:4px">Cambia interior y portada juntos. No hace falta llenar nada más.</div></div>`;
+        }
         function render() {
+            aplicarFechasEntrega_();
             if (tvTimer) { clearInterval(tvTimer); tvTimer = null; }
             const root = document.getElementById('root');
             if (V === 'tv') { root.innerHTML = avisoMaquinasHTML() + tvHTML() + avisoMaqModalHTML(); startTV(); return; }
@@ -4747,6 +4794,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
           <button class="btn btn-g btn-sm" style="margin-left:auto" onclick="resolverEspera_('${e(ord.id)}')">✓ Ya llegó</button>
         </div>` : ''}
       </div>` : ''}
+      ${!isNew ? fechaEntregaHTML_(ord) : ''}
       <div class="g2">
         <div><span class="lbl" style="margin-top:0">Cliente *</span><input class="inp" id="f_cli" value="${e(ord.cliente || '')}" oninput="updEst()"></div>
         <div><span class="lbl" style="margin-top:0">Título del libro *</span><input class="inp" id="f_tit" value="${e(ord.baseTitulo || ord.titulo || '')}" oninput="updEst()"></div>
@@ -5678,7 +5726,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             }); updEst();
         }
         function saveOrd() {
-            const o = getFormOrder(); if (!o.cliente || !o.titulo || !o.cantidad) { alert('Completa los campos obligatorios (*)'); return; }
+            const o = getFormOrder(); if ((modalId === null && !o.cliente) || !o.titulo || !o.cantidad) { alert('Completa los campos obligatorios (*)'); return; } // v9.79: al editar ya no pide cliente
             if (o._split && modalId === null) { createSplitOrders(o); return; }
             const ord = { ...o, tipo: o._split ? 'normal' : 'normal' };
             if (modalId === null) { orders.push({ ...ord, tipo: 'normal', id: nextId(), etapa: 'impresion', fechaCreacion: new Date().toISOString().split('T')[0] }); }
@@ -6010,15 +6058,20 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             return m ? [...new Set(m.steps.map(s => _ST2ET[s]).filter(Boolean))] : [];
         }
         const MACHINE_PROC_CODES = {};
+        const MACHINE_SCAN_ALIAS_PROC_ = {}; // v9.79
+        // v9.79 (Kevin): las ponchadoras NO llevan código por proceso — escanean la orden de portada o de
+        // interiores y la app sabe sola si es Ponchado Int o Port. Sus etiquetas viejas (…PI/…PP) solo ponen la máquina.
+        const SIN_CODIGO_PROCESO = /Ponchado/;
         Object.entries(MACHINE_SCAN_CODES).forEach(([code, fis]) => {
             const ets = etapasDeMaq_(fis);
             if (ets.length < 2) return;
+            if (SIN_CODIGO_PROCESO.test(fis)) { ['PI', 'PP'].forEach(pre => { MACHINE_SCAN_ALIAS_PROC_[code + pre] = fis; }); return; }
             ets.forEach(et => { const sp = SCAN_PROC.find(p => p.etapa === et); if (sp) MACHINE_PROC_CODES[code + sp.pre] = { maq: fis, etapa: et }; });
         });
         // Códigos viejos que pudieron quedar impresos (v9.48–v9.49) → la máquina real
         const MACHINE_SCAN_ALIAS = { 'MQPONCH3H1': 'Perforadora de hoyos manual 1', 'MQPONCH3H2': 'Perforadora de hoyos manual 2', 'MQPONCHMAN': 'Perforadora de hoyos manual 1',
             // v9.78: etiquetas viejas de Mesa de Pasta Dura + Armado Portada (ahora la mesa solo hace eso)
-            'MQMPD1PD': 'Mesa de Pasta Dura 1', 'MQMPD2PD': 'Mesa de Pasta Dura 2', 'MQMPD3PD': 'Mesa de Pasta Dura 3' };
+            'MQMPD1PD': 'Mesa de Pasta Dura 1', 'MQMPD2PD': 'Mesa de Pasta Dura 2', 'MQMPD3PD': 'Mesa de Pasta Dura 3', ...MACHINE_SCAN_ALIAS_PROC_ };
         // v9.78: etiquetas viejas que YA NO sirven (cinta doble cara / unión ya no son en la Mesa de Pasta Dura)
         const CODIGO_VIEJO_RE = /^MQMPD\d(MT|CDC)$/;
         const avisoCodigoViejo_ = silent => { if (!silent) { showToast('🚫 Esa etiqueta ya no sirve: la Cinta doble cara y la Unión se hacen en la MESA DE TRABAJO. Despégala y escanea la etiqueta de la Mesa de Trabajo.', 9000); showScanFlash('🚫 Etiqueta vieja', 'Usa la de Mesa de Trabajo', '#ef4444'); } return true; };
@@ -6549,9 +6602,12 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             let _iniciaPorMaq = false;
             if (!proc && _maquinaActual && _maquinaActual !== 'Preprensa') {
                 const ets = etapasDeMaq_(_maquinaActual), o0 = matches[0];
-                let et = _procMaqActual && ets.includes(_procMaqActual) ? _procMaqActual : (ets.length === 1 ? ets[0] : null);
+                const fl = ['impresion', ...getAcabFlow(o0), 'empaque', 'listo'], i0 = fl.indexOf(o0.etapa);
+                // v9.79: el proceso fijado en el escáner solo manda si la orden de verdad lleva ese paso
+                // (ej. ponchadora con PI guardado y escanean una PORTADA → Ponchado Port).
+                const procOk = _procMaqActual && ets.includes(_procMaqActual) && (fl.includes(_procMaqActual) || !ets.some(x => fl.includes(x)));
+                let et = procOk ? _procMaqActual : (ets.length === 1 ? ets[0] : null);
                 if (!et && ets.length > 1) {
-                    const fl = ['impresion', ...getAcabFlow(o0), 'empaque', 'listo'], i0 = fl.indexOf(o0.etapa);
                     et = ets.includes(o0.etapa) ? o0.etapa : (fl.slice(Math.max(i0, 0) + 1).find(x => ets.includes(x)) || null);
                 }
                 if (et) {
