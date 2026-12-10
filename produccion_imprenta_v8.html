@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.81';
+        const APP_VERSION = 'v9.82';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -3462,9 +3462,11 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
           <div>
             <div style="font-size:16px;font-weight:800;color:#f1f5f9">🔍 Escaneos no encontrados</div>
             <div style="font-size:12px;color:#475569;margin-top:2px">${scanLog.length} registros — últimos 200</div>
+            ${(() => { const porQ = {}; scanLog.forEach(r => { const q = r.persona || 'sin nombre'; porQ[q] = (porQ[q] || 0) + 1; });
+                return '<div style="font-size:11.5px;color:#94a3b8;margin-top:4px">Por persona: ' + Object.entries(porQ).sort((a, b) => b[1] - a[1]).map(([q, n]) => '<b style="color:#e2e8f0">' + e(q) + '</b> ' + n).join(' · ') + '</div>'; })()}
           </div>
           <div style="display:flex;gap:8px">
-            <button onclick="retryAllScanLog()" title="Vuelve a buscar cada código contra las órdenes que ya están en el tablero ahora" style="padding:6px 14px;border-radius:8px;border:1px solid #166534;background:#0a2e1a;color:#4ade80;font-weight:700;font-size:12px;cursor:pointer">🔁 Reintentar todos</button>
+            <button onclick="retryAllScanLog()" title="Vuelve a checar por qué no se encontró cada uno (NO repite los escaneos) y quita los que ya salieron" style="padding:6px 14px;border-radius:8px;border:1px solid #166534;background:#0a2e1a;color:#4ade80;font-weight:700;font-size:12px;cursor:pointer">🔎 Revisar todos</button>
             <button onclick="if(confirm('¿Borrar todos los registros?')){scanLog=[];saveS();setV('scan_log');}" style="padding:6px 14px;border-radius:8px;border:1px solid #7f1d1d;background:#2d0a0a;color:#f87171;font-weight:700;font-size:12px;cursor:pointer">🗑 Limpiar log</button>
           </div>
         </div>
@@ -3473,6 +3475,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             <tr style="color:#475569;font-size:11px;border-bottom:1px solid #334155;background:#0f172a">
               <td style="padding:8px 10px">Hora</td>
               <td style="padding:8px 10px">Código escaneado</td>
+              <td style="padding:8px 10px">Quién</td>
               <td style="padding:8px 10px">Proceso</td>
               <td style="padding:8px 10px">Razón</td>
               <td style="padding:8px 6px"></td>
@@ -3480,6 +3483,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             ${scanLog.map(r => `<tr style="border-top:1px solid #0f172a">
               <td style="padding:7px 10px;color:#64748b;white-space:nowrap">${new Date(r.ts).toLocaleString('es', {day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})}</td>
               <td style="padding:7px 10px;color:#fbbf24;font-weight:700;font-family:monospace">${e(r.raw||r.codigo)}</td>
+              <td style="padding:7px 10px;color:#e2e8f0;white-space:nowrap">${r.persona ? e(r.persona) : '<span style="color:#475569">—</span>'}${r.esc ? ' <span style="color:#38bdf8">(' + e(r.esc) + ')</span>' : ''}</td>
               <td style="padding:7px 10px;color:#60a5fa">${e(r.proceso||'—')}</td>
               <td style="padding:7px 10px;color:#94a3b8;font-size:11px">${e(r.razon)}</td>
               <td style="padding:7px 6px;text-align:center;white-space:nowrap">
@@ -3498,6 +3502,10 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         function retryScanLogEntry(ts) {
             const entry = scanLog.find(x => x.ts === Number(ts));
             if (!entry) return;
+            // v9.82: reintentar = volver a HACER el escaneo ahorita (puede mover la orden). El 10-dic un
+            // "Reintentar todos" repitió escaneos viejos y regresó órdenes reales (303502 de Termo a Impresión).
+            const horas = (Date.now() - entry.ts) / 3600000;
+            if (!confirm('Esto vuelve a hacer el escaneo "' + (entry.raw || entry.codigo) + '" AHORITA y puede mover la orden de paso.' + (horas > 1 ? '\n\n⚠️ Este escaneo es de hace ' + Math.round(horas) + ' horas: lo más probable es que ya no aplique.' : '') + '\n\n¿Seguro?')) return;
             scanLog = scanLog.filter(x => x.ts !== Number(ts));
             const ok = handleScan(entry.raw);
             if (ok) showToast('✅ Reintento OK: ' + (entry.codigo || entry.raw));
@@ -3505,14 +3513,30 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         }
         // Reintenta TODOS los escaneos no encontrados de una — silencioso por cada uno,
         // con un solo resumen al final en vez de un toast por cada intento.
+        // v9.82: "Revisar todos" YA NO repite los escaneos (eso movía órdenes con escaneos viejos). Solo vuelve a
+        // checar por qué no se encontró cada uno: si la orden ya salió (Listo/Empaque) se quita de la lista porque
+        // no hay nada que hacer; si ahora sí está en el tablero, se marca para que alguien lo revise a mano.
+        function clasificaScanLog_(entry) {
+            const raw = String(entry.raw || entry.codigo || '').toUpperCase();
+            const muestra = /^[A-Z]*M(%W)?\d/.test(raw);
+            let nums = (raw.match(/\d{5,}/) || [''])[0];
+            if (nums.length > 7 && nums.endsWith('0013')) nums = nums.slice(0, -4);
+            const dig = nums.slice(0, 7);
+            if (!dig) return { tipo: 'sin-numero', razon: 'No es código de orden' };
+            const dg = x => String(x || '').replace(/\D/g, '');
+            const en = orders.find(o => !o._merged && o.etapa !== 'listo' && !!o._isMuestra === muestra && (dg(o.id) === dig || dg(o.grupoId) === dig));
+            if (en) return { tipo: 'ahora-esta', razon: 'Ahora SÍ está en el tablero (' + (etOf(en.etapa).label || en.etapa) + ') — revisa a mano si hay que moverla' };
+            const donde = dondeQuedo_(dig, muestra);
+            if (donde) return { tipo: 'ya-salio', razon: donde.txt };
+            return null;
+        }
         function retryAllScanLog() {
             if (!scanLog.length) return;
-            const entries = [...scanLog];
-            scanLog = [];
-            let okCount = 0;
-            entries.forEach(entry => { if (handleScan(entry.raw, true)) okCount++; });
+            let quitadas = 0;
+            scanLog = scanLog.map(x => { const c = clasificaScanLog_(x); return c ? { ...x, ...c } : x; })
+                .filter(x => { if (x.tipo === 'ya-salio') { quitadas++; return false; } return true; });
             saveS();
-            showToast(`🔁 Reintentados ${entries.length}: ${okCount} resueltos, ${entries.length - okCount} siguen sin encontrarse`, 6000);
+            showToast(`🔎 Revisados: ${quitadas} ya habían salido (Listo/Empaque) y se quitaron · quedan ${scanLog.length}`, 7000);
             setV('scan_log');
         }
 
@@ -6431,7 +6455,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 const razon = anyMatch.length
                     ? 'Existe pero filtrada: ' + anyMatch.map(x => x.id + ' etapa=' + x.etapa + (x._merged ? ' MERGED' : '') + (x._isMuestra ? ' MUESTRA' : '')).join(', ')
                     : 'No existe en el tablero (digits=' + digits6 + ')';
-                scanLog.unshift({ ts: Date.now(), raw: 'L' + ordIdRaw, codigo: ordIdRaw, proceso: 'Forzar a Listo', razon });
+                scanLog.unshift({ ts: Date.now(), raw: 'L' + ordIdRaw, codigo: ordIdRaw, proceso: 'Forzar a Listo', razon, ...quienEscaneo_() });
                 if (scanLog.length > 200) scanLog = scanLog.slice(0, 200);
                 saveS();
                 if (!silent) showToast('❌ No encontrada: ' + ordIdRaw + ' [Forzar a Listo] — ' + razon, 6000);
@@ -6518,6 +6542,8 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             if (hs || enTablero) return { icono: '✅', txt: 'ya está en LISTO' + (hs && hs.ts ? ' (desde ' + fh(hs.ts) + ')' : ''), color: '#4ade80', titulo };
             return null;
         }
+        // v9.82: quién escaneó (para el panel 🔍 No encontrados)
+        const quienEscaneo_ = () => ({ persona: _personaActual || null, esc: _escId || null, maquina: _maquinaActual || null });
         let _ultLectura = { k: '', t: 0 };   // v9.59: anti doble lectura
         let _forzarPasa = { k: '', t: 0 };   // v9.59: segunda P = pasar aunque otro siga trabajando
         const sufEsc_ = () => _escId ? '~' + _escId : '';
@@ -6669,7 +6695,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                     // v9.75: si ya está en Listo o en Empaque (su fila ya salió de las hojas), decirlo claro
                     const donde = dondeQuedo_(digits6, scanMuestra);
                     if (donde && !silent) {
-                        scanLog.unshift({ ts: Date.now(), raw, codigo: ordId, proceso: proc ? proc.label : '—', razon: donde.txt });
+                        scanLog.unshift({ ts: Date.now(), raw, codigo: ordId, proceso: proc ? proc.label : '—', razon: donde.txt, tipo: 'ya-salio', ...quienEscaneo_() });
                         if (scanLog.length > 200) scanLog = scanLog.slice(0, 200);
                         showToast(donde.icono + ' ' + (scanMuestra ? 'Muestra ' : 'Orden ') + digits6 + ' ' + donde.txt + (donde.titulo ? ' · ' + donde.titulo.substring(0, 30) : ''), 8000);
                         showScanFlash(donde.titulo || digits6, donde.icono + ' ' + donde.txt, donde.color);
@@ -6678,7 +6704,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                     const razon = anyMatch.length
                         ? 'Existe pero filtrada: ' + anyMatch.map(x => x.id + ' etapa=' + x.etapa + (x._merged ? ' MERGED' : '') + (x._isMuestra ? ' MUESTRA' : '')).join(', ')
                         : 'No existe en el tablero (digits=' + digits6 + ')';
-                    scanLog.unshift({ ts: Date.now(), raw, codigo: ordId, proceso: proc ? proc.label : '—', razon });
+                    scanLog.unshift({ ts: Date.now(), raw, codigo: ordId, proceso: proc ? proc.label : '—', razon, tipo: anyMatch.length ? 'filtrada' : 'no-existe', ...quienEscaneo_() });
                     if (scanLog.length > 200) scanLog = scanLog.slice(0, 200);
                     saveS();
                     if (!silent) showToast('❌ No encontrada: ' + ordId + (proc ? ' [' + proc.label + ']' : '') + ' — ' + razon, 6000);
