@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.82';
+        const APP_VERSION = 'v9.83';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -6300,6 +6300,13 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const id = raw2.slice(-1), cuerpo = raw2.slice(1, -1);
             const persona = PERSON_SCAN_CODES[cuerpo];
             if (persona) {
+                // v9.83 (Kevin): los escáneres quedan ligados fijos; el dueño solo se cambia en ⚙️. Un gafete
+                // escaneado con un escáner que ya tiene dueño NO lo cambia (solo liga los que no tienen dueño).
+                const dueno0 = escaneres[id] && escaneres[id].persona;
+                if (cfg.duenoFijo !== false && dueno0 && dueno0 !== persona) {
+                    if (!silent) { showToast('🔒 El escáner ' + id + ' es de ' + dueno0 + '. No se cambió: el dueño se cambia en ⚙️ Configuración.', 7000); showScanFlash('🔒 Escáner ' + id, 'Es de ' + dueno0 + ' (no se cambió)', '#f59e0b'); }
+                    return true;
+                }
                 setEscaner_(id, persona); render();
                 if (!silent) { showToast('📟 Escáner ' + id + ' = ' + persona, 5000); showScanFlash('📟 Escáner ' + id, '✅ Es de ' + persona, '#38bdf8'); }
                 return true;
@@ -6321,6 +6328,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 return true;
             }
             const dueno = (escaneres[id] && escaneres[id].persona) || null;
+            if (escaneres[id]) { escaneres[id].ult = Date.now(); escaneres[id].ultCod = cuerpo; _ref.child('escaneres/' + id).update({ ult: Date.now(), ultCod: cuerpo }).catch(() => { }); } // v9.83
             if (!dueno && !silent) showToast('📟 El escáner ' + id + ' no tiene dueño — escanea tu código de persona (OP…) con él', 7000);
             const gP = _personaActual, gM = _maquinaActual;
             const gProc = _procMaqActual;
@@ -6329,16 +6337,43 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             try { return handleScan(cuerpo, silent); }
             finally { _enEscanerPersonal = false; _escId = null; _personaActual = gP; _maquinaActual = gM; _procMaqActual = gProc; saveContexto_(); render(); }
         }
+        // v9.83: lista fija de escáneres (etiquetas A–V) — Kevin cambia dueño y máquina desde aquí.
+        const ESCANERES_LISTA = { A: 'Aisha', B: 'Andrea', C: 'Belem', D: 'Chuy', E: 'Diana', F: 'Fatima', G: 'Fernanda', H: 'Fernando', I: 'Gabriel', J: 'Lau', K: 'Maly', L: 'Mariana', M: 'Mayte', N: 'Vane', O: 'Vero', P: 'Hector', Q: 'Ella', R: 'Noriko', S: 'Adolfo', T: 'Sara', U: 'Cesar', V: 'Mich' };
+        function cambiarDuenoEscaner_(id, persona) {
+            if (!persona) { setEscaner_(id, null); render(); return; }
+            setEscaner_(id, persona); showToast('📟 Escáner ' + id + ' = ' + persona, 3000); render();
+        }
+        function cambiarMaqEscaner_(id, maq) {
+            if (!escaneres[id]) escaneres[id] = {};
+            setMaqEscaner_(id, maq || null); showToast('🏭 Escáner ' + id + ': ' + (maq || 'sin máquina'), 3000); render();
+        }
+        function hace_(ts) {
+            if (!ts) return '—';
+            const m = Math.round((Date.now() - ts) / 60000);
+            if (m < 1) return 'ahorita'; if (m < 60) return 'hace ' + m + ' min';
+            const h = Math.round(m / 60); if (h < 24) return 'hace ' + h + ' h';
+            return new Date(ts).toLocaleDateString('es', { day: '2-digit', month: 'short' });
+        }
         function escaneresCfgHTML() {
-            const ids = Object.keys(escaneres).sort((a, b) => (/\d/.test(a) - /\d/.test(b)) || a.localeCompare(b));
-            const filas = ids.map(id => `<div style="display:flex;align-items:center;gap:8px;padding:4px 0;border-top:1px solid #1e293b;font-size:12px">
-          <b style="width:22px;color:#38bdf8">${e(id)}</b><span style="flex:1;color:#e2e8f0">${e(escaneres[id].persona || '(sin dueño)')}</span>
-          <span style="color:#64748b">${maqDeEscaner_(id) ? '🏭 ' + e(maqDeEscaner_(id)) : '<span style="color:#ef4444">sin máquina</span>'}</span>
-          <button class="bico" title="Quitar dueño" onclick="quitarEscaner_('${e(id)}')" style="color:#64748b">✕</button></div>`).join('');
+            const ids = [...new Set([...Object.keys(ESCANERES_LISTA), ...Object.keys(escaneres)])].sort((a, b) => (/\d/.test(a) - /\d/.test(b)) || a.localeCompare(b));
+            const personas = [...new Set(Object.values(PERSON_SCAN_CODES))].sort();
+            const maquinas = [...new Set([...Object.values(MACHINE_SCAN_CODES)])].filter(m => m !== 'Impresión').sort();
+            const filas = ids.map(id => {
+                const sc = escaneres[id] || {}, maq = sc.maquina || '';
+                const distinto = ESCANERES_LISTA[id] && sc.persona && sc.persona !== ESCANERES_LISTA[id];
+                return `<div style="display:flex;align-items:center;gap:6px;padding:4px 0;border-top:1px solid #1e293b;font-size:12px;flex-wrap:wrap">
+          <b style="width:18px;color:#38bdf8">${e(id)}</b>
+          <select class="inp" style="width:120px;margin:0;padding:3px 6px;font-size:12px${distinto ? ';border-color:#f59e0b' : ''}" onchange="cambiarDuenoEscaner_('${e(id)}', this.value)" title="${distinto ? 'La etiqueta dice ' + e(ESCANERES_LISTA[id]) : ''}">
+            <option value="">(sin dueño)</option>${personas.map(p => `<option${p === sc.persona ? ' selected' : ''}>${e(p)}</option>`).join('')}</select>
+          <select class="inp" style="flex:1;min-width:150px;margin:0;padding:3px 6px;font-size:12px" onchange="cambiarMaqEscaner_('${e(id)}', this.value)">
+            <option value="">${id && (sc.persona === 'Hector' || sc.persona === 'Noriko' || sc.persona === 'Adolfo' || sc.persona === 'Sara') ? 'Impresión (sin máquina)' : 'sin máquina'}</option>${maquinas.map(m => `<option${m === maq ? ' selected' : ''}>${e(m)}</option>`).join('')}</select>
+          <span style="width:80px;color:#64748b;font-size:11px" title="Último escaneo${sc.ultCod ? ': ' + e(sc.ultCod) : ''}">${hace_(sc.ult)}</span></div>`;
+            }).join('');
             return `<div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px 12px;margin-bottom:14px">
-        <div style="font-size:13px;font-weight:700;color:#38bdf8">📟 Escáneres personales (${ids.length})</div>
-        <div style="font-size:11px;color:#64748b;margin-bottom:4px">Cada escáner Zebra queda ligado a quien escanee su código OP… con él. Para cambiar de dueño, que la otra persona escanee su código. La máquina también se queda fija: solo se escanea otra vez si la persona cambia de máquina.</div>
-        ${filas || '<div style="font-size:12px;color:#475569">Todavía no hay escáneres ligados.</div>'}</div>`;
+        <div style="font-size:13px;font-weight:700;color:#38bdf8">📟 Escáneres (dueño y máquina)</div>
+        <div style="font-size:11px;color:#64748b;margin-bottom:6px">Se ve igual en todas las computadoras, sin importar en cuál esté conectado cada escáner. El dueño se cambia SOLO aquí. La máquina se cambia aquí o escaneando el código de la máquina. "Último" = la última vez que se usó.</div>
+        <label style="display:flex;gap:6px;align-items:center;font-size:11.5px;color:#cbd5e1;margin-bottom:6px;cursor:pointer"><input type="checkbox" ${cfg.duenoFijo !== false ? 'checked' : ''} onchange="cfg.duenoFijo=this.checked;saveBoard();render()"> 🔒 Dueño fijo: escanear un gafete NO cambia el dueño de un escáner que ya tiene</label>
+        ${filas}</div>`;
         }
         function limpiarContextoMaqPersona_() { _maquinaActual = null; _personaActual = null; saveContexto_(); render(); }
 
