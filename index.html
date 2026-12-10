@@ -572,7 +572,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.77';
+        const APP_VERSION = 'v9.78';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -904,15 +904,15 @@
             { id: 'plast', label: 'One Ming', fisica: 'One Ming (Plastificado)', steps: ['pl'], grupo: '✂️ Acabados' },
             { id: 'plast3', label: 'Vansta', fisica: 'Vansta (Plastificado)', steps: ['pl'], grupo: '✂️ Acabados' },
             { id: 'plast4', label: 'Matrix', fisica: 'Matrix (Plastificado)', steps: ['pl'], grupo: '✂️ Acabados' },
-            { id: 'ci1', label: 'Challenge', fisica: 'Challenge (Corte Inicial)', steps: ['ci', 'cp'], grupo: '✂️ Acabados' },
-            { id: 'ci2', label: 'Guillotina 3', fisica: 'Guillotina 3 (Corte Inicial)', steps: ['ci', 'cp'], grupo: '✂️ Acabados' },
+            { id: 'ci1', label: 'Challenge', fisica: 'Challenge (Corte Inicial)', steps: ['ci', 'cp', 'cf'], grupo: '✂️ Acabados' },
+            { id: 'ci2', label: 'Guillotina 3', fisica: 'Guillotina 3 (Corte Inicial)', steps: ['ci', 'cp', 'cf'], grupo: '✂️ Acabados' },
             { id: 'peg1', label: 'Pegadora 1', fisica: 'Pegadora 1', steps: ['pg'], grupo: '✂️ Acabados' },
             { id: 'peg2', label: 'Pegadora 2', fisica: 'Pegadora 2', steps: ['pg'], grupo: '✂️ Acabados' },
             { id: 'peg3', label: 'Pegadora 3', fisica: 'Pegadora 3', steps: ['pg'], grupo: '✂️ Acabados' },
             { id: 'peg4', label: 'Pegadora 4', fisica: 'Pegadora 4', steps: ['pg'], grupo: '✂️ Acabados' },
             { id: 'pegch', label: 'Pegadora chica', fisica: 'Pegadora chica', soloManual: true, steps: ['pg'], grupo: '✂️ Acabados' },
-            { id: 'cf1', label: 'Guillotina 1', fisica: 'Guillotina 1 (Corte Final)', steps: ['cf'], grupo: '✂️ Acabados' },
-            { id: 'cf2', label: 'Guillotina 2', fisica: 'Guillotina 2 (Corte Final)', steps: ['cf'], grupo: '✂️ Acabados' },
+            { id: 'cf1', label: 'Guillotina 1', fisica: 'Guillotina 1 (Corte Final)', steps: ['ci', 'cp', 'cf'], grupo: '✂️ Acabados' },
+            { id: 'cf2', label: 'Guillotina 2', fisica: 'Guillotina 2 (Corte Final)', steps: ['ci', 'cp', 'cf'], grupo: '✂️ Acabados' },
             { id: 'gui4', label: 'Guillotina 4', fisica: 'Guillotina 4', steps: ['ci', 'cp', 'cf'], grupo: '✂️ Acabados' },
             // Ponchado (v9.48, Kevin 2026-11-21) — reglas en candidatas_():
             //   media luna → Rhinotuff grande · calendario → Renz 1/2 o Rhinotuff 1/2 ·
@@ -942,9 +942,14 @@
             { id: 'wire1', label: 'Cerradora wire-o 1', fisica: 'Cerradora wire-o 1', steps: ['es'], grupo: '✂️ Acabados' },
             { id: 'wire2', label: 'Cerradora wire-o 2', fisica: 'Cerradora wire-o 2', steps: ['es'], grupo: '✂️ Acabados' },
             { id: 'cortC', label: 'Corte Cartón', steps: ['cc'], grupo: '✂️ Acabados' },
-            { id: 'armd', label: 'Mesa Pasta Dura 1', fisica: 'Mesa de Pasta Dura 1', steps: ['ap', 'ms', 'cdc'], grupo: '✂️ Acabados' },
-            { id: 'armd2', label: 'Mesa Pasta Dura 2', fisica: 'Mesa de Pasta Dura 2', steps: ['ap', 'ms', 'cdc'], grupo: '✂️ Acabados' },
-            { id: 'armd3', label: 'Mesa Pasta Dura 3', fisica: 'Mesa de Pasta Dura 3', steps: ['ap', 'ms', 'cdc'], grupo: '✂️ Acabados' },
+            { id: 'armd', label: 'Mesa Pasta Dura 1', fisica: 'Mesa de Pasta Dura 1', steps: ['ap'], grupo: '✂️ Acabados' },
+            { id: 'armd2', label: 'Mesa Pasta Dura 2', fisica: 'Mesa de Pasta Dura 2', steps: ['ap'], grupo: '✂️ Acabados' },
+            { id: 'armd3', label: 'Mesa Pasta Dura 3', fisica: 'Mesa de Pasta Dura 3', steps: ['ap'], grupo: '✂️ Acabados' },
+            // v9.78 (Kevin 2026-12-10): las Mesas de Pasta Dura SOLO arman portada. Cinta doble cara y la
+            // unión de la portada (Mesa de Trabajo) se hacen en las 2 Mesas de Trabajo (también sirven
+            // para otros trabajos, por definir). Las guillotinas (todas) hacen Corte Inicial o Final.
+            { id: 'mt1', label: 'Mesa de Trabajo 1', fisica: 'Mesa de Trabajo 1', steps: ['cdc', 'ms'], grupo: '✂️ Acabados' },
+            { id: 'mt2', label: 'Mesa de Trabajo 2', fisica: 'Mesa de Trabajo 2', steps: ['cdc', 'ms'], grupo: '✂️ Acabados' },
             { id: 'termo', label: 'Termo 1', fisica: 'Termo 1', steps: ['te'], grupo: '📦 Empaque' },
             { id: 'termo2', label: 'Termo 2', fisica: 'Termo 2', steps: ['te'], grupo: '📦 Empaque' },
         ];
@@ -5980,6 +5985,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             'MQENG1': 'Engrapadora 1', 'MQENG2': 'Engrapadora 2',
             'MQMEMP1': 'Mesa de Empaque 1', 'MQMEMP2': 'Mesa de Empaque 2',
             'MQMPD1': 'Mesa de Pasta Dura 1', 'MQMPD2': 'Mesa de Pasta Dura 2', 'MQMPD3': 'Mesa de Pasta Dura 3',
+            'MQMESAT1': 'Mesa de Trabajo 1', 'MQMESAT2': 'Mesa de Trabajo 2', // v9.78
             'MQRENZ1': 'Renz 1 (Ponchado)', 'MQRENZ2': 'Renz 2 (Ponchado)',
             'MQRHINO1': 'Rhinotuff 1 (Ponchado)', 'MQRHINO2': 'Rhinotuff 2 (Ponchado)', 'MQRHINOG': 'Rhinotuff grande (Ponchado)',
             'MQPERF1': 'Perforadora de hoyos manual 1', 'MQPERF2': 'Perforadora de hoyos manual 2',
@@ -6010,7 +6016,12 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             ets.forEach(et => { const sp = SCAN_PROC.find(p => p.etapa === et); if (sp) MACHINE_PROC_CODES[code + sp.pre] = { maq: fis, etapa: et }; });
         });
         // Códigos viejos que pudieron quedar impresos (v9.48–v9.49) → la máquina real
-        const MACHINE_SCAN_ALIAS = { 'MQPONCH3H1': 'Perforadora de hoyos manual 1', 'MQPONCH3H2': 'Perforadora de hoyos manual 2', 'MQPONCHMAN': 'Perforadora de hoyos manual 1' };
+        const MACHINE_SCAN_ALIAS = { 'MQPONCH3H1': 'Perforadora de hoyos manual 1', 'MQPONCH3H2': 'Perforadora de hoyos manual 2', 'MQPONCHMAN': 'Perforadora de hoyos manual 1',
+            // v9.78: etiquetas viejas de Mesa de Pasta Dura + Armado Portada (ahora la mesa solo hace eso)
+            'MQMPD1PD': 'Mesa de Pasta Dura 1', 'MQMPD2PD': 'Mesa de Pasta Dura 2', 'MQMPD3PD': 'Mesa de Pasta Dura 3' };
+        // v9.78: etiquetas viejas que YA NO sirven (cinta doble cara / unión ya no son en la Mesa de Pasta Dura)
+        const CODIGO_VIEJO_RE = /^MQMPD\d(MT|CDC)$/;
+        const avisoCodigoViejo_ = silent => { if (!silent) { showToast('🚫 Esa etiqueta ya no sirve: la Cinta doble cara y la Unión se hacen en la MESA DE TRABAJO. Despégala y escanea la etiqueta de la Mesa de Trabajo.', 9000); showScanFlash('🚫 Etiqueta vieja', 'Usa la de Mesa de Trabajo', '#ef4444'); } return true; };
         const PERSON_SCAN_CODES = {
             'OPCHUY': 'Chuy', 'OPMALY': 'Maly', 'OPDIANA': 'Diana', 'OPVANE': 'Vane', 'OPLAU': 'Lau',
             'OPVERO': 'Vero', 'OPBELEM': 'Belem', 'OPGABRIEL': 'Gabriel', 'OPFATIMA': 'Fatima',
@@ -6125,6 +6136,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 if (!silent) { showToast('📟 Escáner ' + id + ' = ' + persona, 5000); showScanFlash('📟 Escáner ' + id, '✅ Es de ' + persona, '#38bdf8'); }
                 return true;
             }
+            if (CODIGO_VIEJO_RE.test(cuerpo)) return avisoCodigoViejo_(silent);
             const mp = MACHINE_PROC_CODES[cuerpo];
             if (mp) {
                 setMaqEscaner_(id, mp.maq, mp.etapa); render();
@@ -6414,6 +6426,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             if ((_cod = codigoDe_(REP_SCAN_CODES))) return sumarReposicion_(REP_SCAN_CODES[_cod], silent);
             if ((_cod = codigoDe_(ESPERA_SCAN_CODES))) return marcarEspera_(ESPERA_SCAN_CODES[_cod], silent);
             // ── -1e. Códigos de máquina / persona activa ──
+            if (CODIGO_VIEJO_RE.test(raw2)) return avisoCodigoViejo_(silent);
             if ((_cod = codigoDe_(MACHINE_PROC_CODES))) { const mp = MACHINE_PROC_CODES[_cod]; activarMaquina_(mp.maq, silent); _procMaqActual = mp.etapa; return true; }
             if ((_cod = codigoDe_(MACHINE_SCAN_CODES))) return activarMaquina_(MACHINE_SCAN_CODES[_cod], silent);
             if ((_cod = codigoDe_(MACHINE_SCAN_ALIAS))) return activarMaquina_(MACHINE_SCAN_ALIAS[_cod], silent);
