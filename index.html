@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.85';
+        const APP_VERSION = 'v9.86';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -691,6 +691,23 @@
         const ADMIN_EMAIL = 'kevingroppeflores@gmail.com';
         const emailKey_ = em => String(em || '').trim().toLowerCase().replace(/\./g, ',');
         let _usuario = null, _esAdmin = false, showAccesos = false, _accesos = {}, _solicitudes = {};
+        // v9.86 (Kevin): modo administrador. Los trabajadores (sin cuenta o con cuenta "piso") solo ven
+        // Producción + TV; reportes, escáneres, no encontrados y ⚙️ solo el admin. Ojo: es para que no se
+        // pierdan ni muevan cosas por error — el candado de verdad son las reglas de Firebase.
+        let _verComoPiso = (() => { try { return localStorage.getItem('imp_ver_piso') === '1'; } catch { return false; } })();
+        const esJefe_ = () => !!_esAdmin && !_verComoPiso;
+        const VISTAS_JEFE = new Set(['resumen', 'kpi', 'stats', 'personas', 'escaneres', 'scan_log']);
+        function soloJefe_(que) {
+            if (esJefe_()) return true;
+            showToast('🔒 ' + (que || 'Esto') + ' solo lo puede hacer el administrador' + (_esAdmin ? ' (estás en "Ver como trabajador")' : ' — entra con 🔑 abajo del menú'), 6000);
+            return false;
+        }
+        function verComoPiso_(on) {
+            _verComoPiso = !!on;
+            try { localStorage.setItem('imp_ver_piso', on ? '1' : '0'); } catch { }
+            if (on && VISTAS_JEFE.has(V)) V = 'kanban';
+            showCfg = false; render();
+        }
         function entrarConGoogle_() {
             const prov = new firebase.auth.GoogleAuthProvider();
             prov.setCustomParameters({ prompt: 'select_account' });
@@ -3160,6 +3177,12 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         // v9.84 (Kevin: "organizar mejor la vista"): menú lateral por secciones.
         const VISTAS_PROPIAS = new Set(['preprensa', 'maquinas']); // viven en BOARD_VIEWS pero tienen su botón en el menú
         function sideTabs_() {
+            if (!esJefe_()) return [
+                ['§', 'PRODUCCIÓN'],
+                ['kanban', '📋', 'Tablero'], ['preprensa', '🧩', 'Preprensa'], ['maquinas', '🔧', 'Máquinas'], ['salida', '📦', 'Salida del día'],
+                ['§', 'PANTALLA'],
+                ['tv', '📺', 'TV'],
+            ];
             return [
                 ['§', 'PRODUCCIÓN'],
                 ['kanban', '📋', 'Tablero'], ['preprensa', '🧩', 'Preprensa'], ['maquinas', '🔧', 'Máquinas'], ['salida', '📦', 'Salida del día'],
@@ -3178,7 +3201,12 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
     <div class="side-title">🖨️ ${e(cfg.nombreImprenta)}</div>
     <div class="side-ver">${APP_VERSION}</div>
     ${sideTabs_().map(([v, ic, l, n]) => v === '§' ? `<div class="side-sec">${e(ic)}</div>` : `<button class="side-btn${activo(v) ? ' on' : ''}" title="${e(l)}" onclick="setV('${v}')"><span class="side-ic">${ic}</span><span class="side-label">${e(l)}</span>${n ? `<span class="side-badge">${n}</span>` : ''}</button>`).join('')}
-    <div style="margin-top:auto;padding-top:12px"><button class="side-btn" title="Configuración" onclick="openCfg()"><span class="side-ic">⚙️</span><span class="side-label">Configuración</span></button></div>`;
+    <div style="margin-top:auto;padding-top:12px">${esJefe_()
+        ? `<button class="side-btn" title="Configuración" onclick="openCfg()"><span class="side-ic">⚙️</span><span class="side-label">Configuración</span></button>
+           <button class="side-btn" title="Ver la app como la ve un trabajador (para revisar qué les aparece)" onclick="verComoPiso_(true)"><span class="side-ic">👁</span><span class="side-label">Ver como trabajador</span></button>`
+        : _esAdmin
+        ? `<button class="side-btn on" title="Regresar a ver todo" onclick="verComoPiso_(false)"><span class="side-ic">👑</span><span class="side-label">Volver a modo admin</span></button>`
+        : `<button class="side-btn" title="Solo el administrador: entra con tu cuenta de Google para ver reportes, escáneres y configuración" onclick="entrarConGoogle_()"><span class="side-ic">🔑</span><span class="side-label">Entrar como admin</span></button>`}</div>`;
         }
         // v9.84: página 📟 Escáneres — todo lo de escáneres junto (antes estaba en ⚙️).
         function escaneresPaginaHTML() {
@@ -3209,6 +3237,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             });
         }
         function cambiarFechaEntrega_(id) {
+            if (!soloJefe_('Cambiar la fecha de entrega')) return;
             const o = orders.find(x => x.id === id); if (!o) return;
             const v = (document.getElementById('f_dl_cambio') || {}).value || '';
             if (!v) { alert('Elige una fecha'); return; }
@@ -3229,6 +3258,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             saveBoard(); showToast('↺ Se regresó a la fecha de la hoja', 4000); render();
         }
         function fechaEntregaHTML_(ord) {
+            if (!esJefe_()) return '';
             const f = fechasEntrega[llaveFecha_(ord)];
             return `<div style="background:#0f172a;border:1px solid ${f ? '#f59e0b' : '#334155'};border-radius:10px;padding:10px 12px;margin:-4px 0 14px">
         <div style="font-size:12px;font-weight:700;color:#f59e0b;margin-bottom:6px">📅 Fecha de entrega ${f ? '<span style="color:#94a3b8;font-weight:600">(cambiada en la app · la hoja decía ' + e(f.original ? fDate(f.original) : '—') + ')</span>' : ''}</div>
@@ -3241,6 +3271,8 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         }
         function render() {
             aplicarFechasEntrega_();
+            if (VISTAS_JEFE.has(V) && !esJefe_()) V = 'kanban';
+            if (showCfg && !esJefe_()) showCfg = false;
             if (tvTimer) { clearInterval(tvTimer); tvTimer = null; }
             const root = document.getElementById('root');
             if (V === 'tv') { root.innerHTML = avisoMaquinasHTML() + tvHTML() + avisoMaqModalHTML(); startTV(); return; }
@@ -3331,7 +3363,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                     ? `${_esAdmin ? `<button class="btn btn-sm" onclick="openAccesos_()" style="background:#1a0b2e;color:#c084fc;border:1px solid #5b21b6;white-space:nowrap">👥 Accesos</button>` : ''}
       <button onclick="salir_()" title="Sesión: ${e(_usuario.email || '')} — clic para cerrar sesión" style="padding:5px 10px;border-radius:8px;border:1px solid #334155;background:transparent;color:#94a3b8;font-size:11px;cursor:pointer;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis">👤 ${e((_usuario.email || '').split('@')[0])}</button>`
                     : `<button onclick="entrarConGoogle_()" title="Pronto la app va a pedir cuenta de Google. Entra ya para no quedarte fuera" style="padding:5px 10px;border-radius:8px;border:1px solid #92400e;background:#2a1a05;color:#f59e0b;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap">🔒 Entrar con Google</button>`}
-      <button class="btn btn-p" onclick="openNew()" style="white-space:nowrap">+ Nueva Orden</button>
+      ${esJefe_() ? `<button class="btn btn-p" onclick="openNew()" style="white-space:nowrap">+ Nueva Orden</button>` : ''}
     </div>`;
         }
 
@@ -5188,9 +5220,10 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
       </div>`;
       })() : ''}
       <div style="display:flex;gap:8px;margin-top:20px;justify-content:flex-end;flex-wrap:wrap">
-        ${modalId !== null ? `<button class="btn btn-d btn-sm" onclick="delOrd()">🗑 Eliminar</button>` : ''}
+        ${esJefe_() ? `${modalId !== null ? `<button class="btn btn-d btn-sm" onclick="delOrd()">🗑 Eliminar</button>` : ''}
         <button class="btn btn-g" onclick="closeModal()">Cancelar</button>
-        <button class="btn btn-p" onclick="saveOrd()">${isNew ? '✅ Crear' : '💾 Guardar'}</button>
+        <button class="btn btn-p" onclick="saveOrd()">${isNew ? '✅ Crear' : '💾 Guardar'}</button>` : `<span style="font-size:11.5px;color:#64748b;align-self:center">🔒 Solo el administrador puede cambiar datos de la orden</span>
+        <button class="btn btn-g" onclick="closeModal()">Cerrar</button>`}
       </div>
     </div>
   </div>`;
@@ -6016,7 +6049,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         // ═══════════════════════════════════════════════════
         //  ACCIONES
         // ═══════════════════════════════════════════════════
-        function setV(v) { V = v; render(); }
+        function setV(v) { if (VISTAS_JEFE.has(v) && !soloJefe_('Esa pantalla')) return; V = v; render(); }
         function exitTV() { V = 'kanban'; render(); }
         function openNew() { modalId = null; render(); setTimeout(updEst, 50); }
         function openOrd(id) { modalId = id; render(); setTimeout(updEst, 50); }
@@ -6030,6 +6063,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             }); updEst();
         }
         function saveOrd() {
+            if (!soloJefe_(modalId === null ? 'Crear órdenes' : 'Cambiar los datos de una orden')) return;
             const o = getFormOrder(); if ((modalId === null && !o.cliente) || !o.titulo || !o.cantidad) { alert('Completa los campos obligatorios (*)'); return; } // v9.79: al editar ya no pide cliente
             if (o._split && modalId === null) { createSplitOrders(o); return; }
             const ord = { ...o, tipo: o._split ? 'normal' : 'normal' };
@@ -6038,6 +6072,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             saveBoard(); modalId = undefined; render();
         }
         function delOrd() {
+            if (!soloJefe_('Eliminar órdenes')) return;
             if (!confirm('¿Eliminar esta orden?')) return;
             const o = orders.find(x => x.id === modalId);
             // Si viene de Sheets, recordar el grupo como oculto — si no, el siguiente sync
@@ -6092,7 +6127,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             (flow[ni].id === 'listo' ? saveS() : saveBoard());
             render();
         }
-        function openCfg() { showCfg = true; render(); }
+        function openCfg() { if (!soloJefe_('La configuración')) return; showCfg = true; render(); }
         function closeCfg() { showCfg = false; render(); }
         function openSync() { showSync = true; render(); }
         function closeSync() { showSync = false; render(); }
