@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.84';
+        const APP_VERSION = 'v9.85';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -1076,6 +1076,7 @@
         // v9.55: escáneres personales (Zebra DS2278, uno por persona). escaneres/<ID> = { persona, ts }.
         let escaneres = {};
         let preprensaLog = [];
+        let noAparecio = {};   // v9.85: imprenta/noAparecio/<clave> = escaneos que no están en NINGUNA hoja (ni producción ni muestras)
         let fechasEntrega = {}; // v9.79: imprenta/fechasEntrega/<llave> = { fecha, original, ts } — fecha cambiada en la app
         let restauradas = {}; // v9.69: imprenta/restauradas/<grupoId> = ts — "♻️ Restaurar" ignora el historial anterior a ese momento // v9.62: imprenta/preprensaLog (push) = { ts, ini, ord, muestra, titulo, persona, mins }
         const IMP_STEPS = new Set(['iib', 'iic', 'ip']);
@@ -1217,6 +1218,7 @@
                     preprensaLog = Object.values(data.preprensaLog || {}).filter(Boolean);
                     restauradas = data.restauradas || {};
                     fechasEntrega = data.fechasEntrega || {};
+                    noAparecio = data.noAparecio || {};
                     // Restaurar órdenes manuales (union_results) guardadas en Firebase
                     const rawMO = data.manualOrders;
                     if (rawMO) {
@@ -3535,7 +3537,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         <div style="font-size:48px;margin-bottom:16px">🔍</div>
         <div style="font-size:18px;font-weight:700;color:#64748b">Sin escaneos no encontrados</div>
         <div style="font-size:13px;color:#475569;margin-top:8px">Cuando se escanee un código que no existe en el tablero, aparecerá aquí con la razón.</div>
-      </div>`;
+      </div>` + (Object.keys(noAparecio || {}).length ? '<div style="padding:0 16px 16px;max-width:900px;margin:0 auto">' + noAparecioHTML_() + '</div>' : '');
             return `<div style="padding:16px;max-width:900px;margin:0 auto">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px">
           <div>
@@ -3545,7 +3547,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 return '<div style="font-size:11.5px;color:#94a3b8;margin-top:4px">Por persona: ' + Object.entries(porQ).sort((a, b) => b[1] - a[1]).map(([q, n]) => '<b style="color:#e2e8f0">' + e(q) + '</b> ' + n).join(' · ') + '</div>'; })()}
           </div>
           <div style="display:flex;gap:8px">
-            <button onclick="retryAllScanLog()" title="Vuelve a checar por qué no se encontró cada uno (NO repite los escaneos) y quita los que ya salieron" style="padding:6px 14px;border-radius:8px;border:1px solid #166534;background:#0a2e1a;color:#4ade80;font-weight:700;font-size:12px;cursor:pointer">🔎 Revisar todos</button>
+            <button onclick="retryAllScanLog()" title="Vuelve a checar por qué no se encontró cada uno (NO repite los escaneos): quita los que ya salieron o ya están en la hoja Empacado, y guarda aparte los que no están en ninguna hoja" style="padding:6px 14px;border-radius:8px;border:1px solid #166534;background:#0a2e1a;color:#4ade80;font-weight:700;font-size:12px;cursor:pointer">🔎 Revisar todos</button>
             <button onclick="if(confirm('¿Borrar todos los registros?')){scanLog=[];saveS();setV('scan_log');}" style="padding:6px 14px;border-radius:8px;border:1px solid #7f1d1d;background:#2d0a0a;color:#f87171;font-weight:700;font-size:12px;cursor:pointer">🗑 Limpiar log</button>
           </div>
         </div>
@@ -3573,6 +3575,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             </tr>`).join('')}
           </table>
         </div>
+        ${noAparecioHTML_()}
       </div>`;
         }
 
@@ -3609,14 +3612,127 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             if (donde) return { tipo: 'ya-salio', razon: donde.txt };
             return null;
         }
-        function retryAllScanLog() {
+        async function retryAllScanLog() {
             if (!scanLog.length) return;
             let quitadas = 0;
             scanLog = scanLog.map(x => { const c = clasificaScanLog_(x); return c ? { ...x, ...c } : x; })
                 .filter(x => { if (x.tipo === 'ya-salio') { quitadas++; return false; } return true; });
             saveS();
-            showToast(`🔎 Revisados: ${quitadas} ya habían salido (Listo/Empaque) y se quitaron · quedan ${scanLog.length}`, 7000);
             setV('scan_log');
+            // v9.85: los que siguen sin explicación se buscan en TODAS las hojas de Sheets
+            const pendientes = scanLog.filter(x => x.tipo !== 'ahora-esta' && x.tipo !== 'sin-numero');
+            let r = { empaque: 0, enHoja: 0, noAparecio: 0 };
+            if (pendientes.length && cfg.scriptUrl) {
+                showToast('🔎 Buscando ' + pendientes.length + ' escaneos en todas las hojas de Sheets...', 4000);
+                r = await verificarNoEncontrados_(pendientes);
+            }
+            showToast(`🔎 Revisados: ${quitadas} ya habían salido · 📦 ${r.empaque} ya estaban en Empacado · 📄 ${r.enHoja} están en una hoja pero no en el tablero · ❓ ${r.noAparecio} no aparecen en ninguna hoja · quedan ${scanLog.length}`, 12000);
+            setV('scan_log');
+        }
+
+        // v9.85 (Kevin): ¿por qué no se encontró? Busca el código en TODAS las hojas (acción buscaritem del Apps Script).
+        //  - Está en la hoja Empacado → ya se empacó: se registra en moveLog como "empaque" (así el próximo escaneo dice
+        //    "ya está en EMPAQUE") y se quita de la lista.
+        //  - Está en otra hoja (Acabado org, Impresión org, M imp…) → se queda en la lista con la hoja/fila/etapa.
+        //  - No está en ninguna → se guarda en noAparecio (se queda aunque se limpie el log) y se quita de la lista.
+        const claveNoAp_ = (dig, muestra) => (muestra ? 'M' : '') + dig;
+        function digitosEntrada_(entry) {
+            const raw = String(entry.raw || entry.codigo || '').toUpperCase();
+            const muestra = /^[A-Z]*M(%W)?\d/.test(raw);
+            let nums = (raw.match(/\d{5,}/) || [''])[0];
+            if (nums.length > 7 && nums.endsWith('0013')) nums = nums.slice(0, -4);
+            return { dig: nums.slice(0, 7), muestra };
+        }
+        async function buscarItemHojas_(dig) {
+            const r = await fetch(scriptURL('action=buscaritem&item=' + encodeURIComponent(dig)));
+            const data = await r.json();
+            if (!data.ok) throw new Error(data.error || 'error');
+            return data.found || [];
+        }
+        function interpretaHojas_(found, dig, muestra) {
+            const dg = x => String(x || '').replace(/\D/g, '');
+            const esEmp = h => /empac|^\s*m\s*emp/i.test(h || '');
+            // buscaritem devuelve parecidos: quedarse con los que SÍ son esta orden. En Empacado la producción va con
+            // 5 dígitos (30221 = piezas 302211/302212); las muestras y las demás hojas, con el número completo.
+            const mios = found.filter(f => {
+                const it = dg(f.item);
+                if (it === dig) return true;
+                return !muestra && esEmp(f.hoja) && it.length === 5 && dig.startsWith(it);
+            });
+            const emp = mios.find(f => esEmp(f.hoja));
+            if (emp) return { tipo: 'empaque', fila: emp };
+            if (mios.length) return { tipo: 'en-hoja', filas: mios };
+            return { tipo: 'no-aparecio' };
+        }
+        async function verificarNoEncontrados_(entries) {
+            const res = { empaque: 0, enHoja: 0, noAparecio: 0, error: 0 };
+            if (!cfg.scriptUrl) return res;
+            const grupos = {};
+            entries.forEach(en => { const { dig, muestra } = digitosEntrada_(en); if (dig.length >= 5) (grupos[claveNoAp_(dig, muestra)] ||= { dig, muestra, ents: [] }).ents.push(en); });
+            const quitar = new Set();
+            for (const k of Object.keys(grupos)) {
+                const { dig, muestra, ents } = grupos[k];
+                let v;
+                try { v = interpretaHojas_(await buscarItemHojas_(dig), dig, muestra); } catch (err) { res.error++; continue; }
+                if (v.tipo === 'empaque') {
+                    res.empaque += ents.length;
+                    const ordId = dig + (muestra ? '-M' : '');
+                    if (!moveLog.some(m => m.ordId === ordId && m.to === 'empaque' && m.mecanismo === 'hoja-empacado'))
+                        moveLog.unshift({ ordId, titulo: String(v.fila.nombre || '').trim() || ordId, from: '', to: 'empaque', mecanismo: 'hoja-empacado', ts: Date.now(), nota: 'Encontrada en hoja ' + v.fila.hoja + ' fila ' + v.fila.fila });
+                    ents.forEach(en => quitar.add(en.ts));
+                } else if (v.tipo === 'en-hoja') {
+                    res.enHoja += ents.length;
+                    const txt = 'Está en la hoja ' + v.filas.map(f => f.hoja + ' (fila ' + f.fila + (f.etapa ? ', etapa ' + f.etapa : '') + ')').join(', ') + ' pero no en el tablero — si no aparece en 15 min, revisa la fila';
+                    scanLog = scanLog.map(x => ents.some(en => en.ts === x.ts) ? { ...x, tipo: 'en-hoja', razon: txt } : x);
+                } else {
+                    res.noAparecio += ents.length;
+                    const prev = noAparecio[k] || {};
+                    const personas = [...new Set([...(prev.personas || []), ...ents.map(en => en.persona).filter(Boolean)])];
+                    const codigos = [...new Set([...(prev.codigos || []), ...ents.map(en => en.raw || en.codigo).filter(Boolean)])].slice(-10);
+                    const tss = ents.map(en => en.ts);
+                    noAparecio[k] = { dig, muestra, codigos, personas, veces: (prev.veces || 0) + ents.length,
+                        primera: Math.min(prev.primera || Infinity, ...tss), ultima: Math.max(prev.ultima || 0, ...tss), revisado: Date.now() };
+                    _ref.child('noAparecio/' + k).set(noAparecio[k]).catch(() => { });
+                    ents.forEach(en => quitar.add(en.ts));
+                }
+            }
+            if (quitar.size) scanLog = scanLog.filter(x => !quitar.has(x.ts));
+            saveS();
+            if (V === 'scan_log') setV('scan_log');
+            return res;
+        }
+        async function reBuscarNoAparecio_(k) {
+            const n = noAparecio[k]; if (!n) return;
+            try {
+                const v = interpretaHojas_(await buscarItemHojas_(n.dig), n.dig, n.muestra);
+                if (v.tipo === 'no-aparecio') { noAparecio[k] = { ...n, revisado: Date.now() }; _ref.child('noAparecio/' + k).set(noAparecio[k]).catch(() => { }); showToast('❓ ' + n.dig + ' sigue sin aparecer en ninguna hoja', 6000); }
+                else { borrarNoAparecio_(k, true); showToast('✅ ' + n.dig + ' ya aparece: ' + (v.tipo === 'empaque' ? 'hoja ' + v.fila.hoja + ' fila ' + v.fila.fila : v.filas.map(f => f.hoja + ' fila ' + f.fila).join(', ')), 9000); }
+            } catch (err) { showToast('❌ Error al buscar: ' + err.message, 6000); }
+            setV('scan_log');
+        }
+        function borrarNoAparecio_(k, sinPreguntar) {
+            if (!sinPreguntar && !confirm('¿Quitar ' + k + ' de la lista de "no aparecieron"?')) return;
+            delete noAparecio[k];
+            _ref.child('noAparecio/' + k).set(null).catch(() => { });
+            setV('scan_log');
+        }
+        function noAparecioHTML_() {
+            const ks = Object.keys(noAparecio || {}).sort((a, b) => (noAparecio[b].ultima || 0) - (noAparecio[a].ultima || 0));
+            if (!ks.length) return '';
+            const fh = t => t ? new Date(t).toLocaleString('es', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+            return `<div style="margin-top:18px;background:#1e293b;border:1px solid #7c2d12;border-radius:12px;overflow:hidden">
+          <div style="padding:10px 12px;background:#2a1508;color:#fdba74;font-weight:800;font-size:13px">❓ No aparecen en NINGUNA hoja (${ks.length}) <span style="font-weight:400;color:#94a3b8;font-size:11.5px">— ni producción ni muestras. Se quedan guardadas aunque limpies el log.</span></div>
+          <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px">
+            <tr style="color:#475569;font-size:11px;background:#0f172a"><td style="padding:7px 10px">Orden</td><td style="padding:7px 10px">Códigos escaneados</td><td style="padding:7px 10px">Quién</td><td style="padding:7px 10px">Veces</td><td style="padding:7px 10px">Primera / última</td><td></td></tr>
+            ${ks.map(k => { const n = noAparecio[k]; return `<tr style="border-top:1px solid #0f172a">
+              <td style="padding:7px 10px;color:#fbbf24;font-weight:800;font-family:monospace">${n.muestra ? 'M ' : ''}${e(n.dig)}</td>
+              <td style="padding:7px 10px;color:#94a3b8;font-family:monospace;font-size:11px">${(n.codigos || []).map(e).join('<br>')}</td>
+              <td style="padding:7px 10px;color:#e2e8f0">${(n.personas || []).map(e).join(', ') || '—'}</td>
+              <td style="padding:7px 10px;color:#e2e8f0">${n.veces || 1}</td>
+              <td style="padding:7px 10px;color:#64748b;white-space:nowrap">${fh(n.primera)}<br>${fh(n.ultima)}</td>
+              <td style="padding:7px 6px;white-space:nowrap"><button onclick="reBuscarNoAparecio_('${k}')" title="Volver a buscar en todas las hojas" style="background:none;border:none;color:#60a5fa;cursor:pointer;font-size:13px">🔎</button><button onclick="borrarNoAparecio_('${k}')" title="Quitar de la lista" style="background:none;border:none;color:#475569;cursor:pointer;font-size:13px">✕</button></td>
+            </tr>`; }).join('')}
+          </table></div></div>`;
         }
 
         // Busca un # item directo en TODAS las hojas de Google Sheets (no solo las 3 que
@@ -6812,9 +6928,15 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                     const razon = anyMatch.length
                         ? 'Existe pero filtrada: ' + anyMatch.map(x => x.id + ' etapa=' + x.etapa + (x._merged ? ' MERGED' : '') + (x._isMuestra ? ' MUESTRA' : '')).join(', ')
                         : 'No existe en el tablero (digits=' + digits6 + ')';
-                    scanLog.unshift({ ts: Date.now(), raw, codigo: ordId, proceso: proc ? proc.label : '—', razon, tipo: anyMatch.length ? 'filtrada' : 'no-existe', ...quienEscaneo_() });
+                    const _entNE = { ts: Date.now(), raw, codigo: ordId, proceso: proc ? proc.label : '—', razon, tipo: anyMatch.length ? 'filtrada' : 'no-existe', ...quienEscaneo_() };
+                    scanLog.unshift(_entNE);
                     if (scanLog.length > 200) scanLog = scanLog.slice(0, 200);
                     saveS();
+                    // v9.85: buscarla en TODAS las hojas en segundo plano (¿ya está en Empacado? ¿no existe en ningún lado?)
+                    if (!silent && !anyMatch.length) verificarNoEncontrados_([_entNE]).then(r => {
+                        if (r.empaque) showToast('📦 ' + ordId + ' ya está en la hoja EMPACADO — se marcó como empacada', 7000);
+                        else if (r.noAparecio) showToast('❓ ' + ordId + ' no está en NINGUNA hoja (ni producción ni muestras) — quedó guardada en 🔍 No encontrados', 8000);
+                    });
                     if (!silent) showToast('❌ No encontrada: ' + ordId + (proc ? ' [' + proc.label + ']' : '') + ' — ' + razon, 6000);
                     return false;
                 }
