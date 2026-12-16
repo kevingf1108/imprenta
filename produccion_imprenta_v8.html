@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.88';
+        const APP_VERSION = 'v9.89';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -7266,6 +7266,16 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const quien = _personaActual || '';
             const reg = { ts: Date.now(), raw: raw2, codigo: pre, orden: dig || '', muestra, persona: quien || null, esc: _escId || null,
                 etapa: enTablero.length ? enTablero.map(o => o.etapa).join(',') : 'no-en-tablero' };
+            // v9.89: una T SIN cantidad de piezas (T%W303921) nunca se manda — en el Excel sale "piezas empacadas" vacío y
+            // llega el correo "no coinciden las cantidades" (302152, 303981, 303921: todas fueron T sin cantidad).
+            if (pre === 'T' && !/^T%W\d{5,}%W\d+/.test(raw2)) {
+                _ref.child('scanEmpacadoLog').push({ ...reg, resultado: 'bloqueado-sin-cantidad' }).catch(() => { });
+                if (!silent) {
+                    showToast('🚫 NO se mandó a empaque: ese código (' + raw2.replace(/%W/g, ' ') + ') NO trae la cantidad de piezas. Escanea la etiqueta de empaque que dice cuántas piezas van.', 12000);
+                    showScanFlash(dig || raw2, '🚫 Etiqueta sin cantidad — NO se mandó', '#ef4444');
+                }
+                return false;
+            }
             const k = (_escId || '') + '|' + raw2, ahora = Date.now();
             const confirma = pendientes.length && _confirmaEmpacado.k === k && ahora - _confirmaEmpacado.t >= 3000 && ahora - _confirmaEmpacado.t < 60000;
             if (pendientes.length && !confirma) {
