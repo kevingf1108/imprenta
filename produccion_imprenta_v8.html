@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.90';
+        const APP_VERSION = 'v9.91';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -7246,6 +7246,15 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         //    si se mandó o se bloqueó; al Excel se le agrega el parámetro "quien" (el script puede ignorarlo).
         let _confirmaEmpacado = { k: '', t: 0 };
         function escaneoEmpacado_(raw2, pre, silent) {
+            // v9.91 (Kevin): HE, DI, KE, IS, AD eran de personas de impresión que ya no están — ya no mandan nada.
+            if (pre !== 'T') {
+                _ref.child('scanEmpacadoLog').push({ ts: Date.now(), raw: raw2, codigo: pre, persona: _personaActual || null, esc: _escId || null, resultado: 'codigo-viejo' }).catch(() => { });
+                if (!silent) {
+                    showToast('🚫 Ese código (' + pre + ') era de una persona de impresión que ya no está — ya no se usa y NO se mandó. Escanea la I o la P de la orden.', 10000);
+                    showScanFlash(raw2.replace(/%W/g, ' ').slice(0, 24), '🚫 Código viejo de impresión — no se usa', '#ef4444');
+                }
+                return false;
+            }
             const resto = raw2.slice(pre.length);
             const muestra = /^M(%W)?\d/.test(resto);
             let nums = (resto.match(/\d{5,}/) || [''])[0];
