@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.89';
+        const APP_VERSION = 'v9.90';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -7260,7 +7260,8 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const pendientes = enTablero.filter(o => {
                 if (o.etapa === 'empaque' || o.etapa === 'listo') return false;
                 const fl = getAcabFlow(o);
-                if (fl.length && o.etapa === fl[fl.length - 1]) return trabajando(o);
+                // v9.90 (Kevin): la T ES la de Termo — en su último paso la T con cantidad sí pasa aunque estén trabajándola.
+                if (fl.length && o.etapa === fl[fl.length - 1]) return pre === 'T' ? false : trabajando(o);
                 return true;
             });
             const quien = _personaActual || '';
@@ -7268,10 +7269,12 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 etapa: enTablero.length ? enTablero.map(o => o.etapa).join(',') : 'no-en-tablero' };
             // v9.89: una T SIN cantidad de piezas (T%W303921) nunca se manda — en el Excel sale "piezas empacadas" vacío y
             // llega el correo "no coinciden las cantidades" (302152, 303981, 303921: todas fueron T sin cantidad).
-            if (pre === 'T' && !/^T%W\d{5,}%W\d+/.test(raw2)) {
+            // v9.90 (Kevin): sin número al final SOLO se manda si la orden ya está en Empaque.
+            const enEmpaque = enTablero.some(o => o.etapa === 'empaque');
+            if (pre === 'T' && !/^T%W\d{5,}%W\d+/.test(raw2) && !enEmpaque) {
                 _ref.child('scanEmpacadoLog').push({ ...reg, resultado: 'bloqueado-sin-cantidad' }).catch(() => { });
                 if (!silent) {
-                    showToast('🚫 NO se mandó a empaque: ese código (' + raw2.replace(/%W/g, ' ') + ') NO trae la cantidad de piezas. Escanea la etiqueta de empaque que dice cuántas piezas van.', 12000);
+                    showToast('🚫 NO se mandó: ese código (' + raw2.replace(/%W/g, ' ') + ') NO trae la cantidad de piezas y la orden no está en Empaque. Escanea la etiqueta que dice cuántas piezas van.', 12000);
                     showScanFlash(dig || raw2, '🚫 Etiqueta sin cantidad — NO se mandó', '#ef4444');
                 }
                 return false;
@@ -7293,17 +7296,17 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             }
             if (confirma) _confirmaEmpacado = { k: '', t: 0 };
             _ref.child('scanEmpacadoLog').push({ ...reg, resultado: confirma ? 'enviado-confirmado' : 'enviado' }).catch(() => { });
-            sendScanToSheets(raw2, quien);
+            sendScanToSheets(raw2, quien, enEmpaque ? 'empaque' : '');
             return true;
         }
-        function sendScanToSheets(scanStr, quien) {
+        function sendScanToSheets(scanStr, quien, etapa) {
             const url = cfg.scanLogUrl || cfg.scriptUrl;
             if (!url) { showToast('⚠️ Configura URL del script en ⚙️ Configuración'); return; }
             const clean = scanStr.replace(/%W/g, '|');
             showToast('⏳ Registrando en hoja...', 3500);
             const ctrl = new AbortController();
             const tid = setTimeout(() => ctrl.abort(), 12000);
-            fetch(scriptURLBase(url, 'scan=' + encodeURIComponent(clean) + (quien ? '&quien=' + encodeURIComponent(quien) : '')), { signal: ctrl.signal })
+            fetch(scriptURLBase(url, 'scan=' + encodeURIComponent(clean) + (quien ? '&quien=' + encodeURIComponent(quien) : '') + (etapa ? '&etapa=' + encodeURIComponent(etapa) : '')), { signal: ctrl.signal })
                 .then(r => { clearTimeout(tid); return r.text(); })
                 .then(txt => {
                     const ok = txt && !txt.toUpperCase().includes('ERROR');
