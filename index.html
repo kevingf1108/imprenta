@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.92';
+        const APP_VERSION = 'v9.93';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -696,7 +696,7 @@
         // pierdan ni muevan cosas por error — el candado de verdad son las reglas de Firebase.
         let _verComoPiso = (() => { try { return localStorage.getItem('imp_ver_piso') === '1'; } catch { return false; } })();
         const esJefe_ = () => !!_esAdmin && !_verComoPiso;
-        const VISTAS_JEFE = new Set(['resumen', 'kpi', 'stats', 'personas', 'escaneres', 'scan_log']);
+        const VISTAS_JEFE = new Set(['resumen', 'kpi', 'stats', 'personas', 'escaneres', 'scan_log', 'inventario']);
         function soloJefe_(que) {
             if (esJefe_()) return true;
             showToast('🔒 ' + (que || 'Esto') + ' solo lo puede hacer el administrador' + (_esAdmin ? ' (estás en "Ver como trabajador")' : ' — entra con 🔑 abajo del menú'), 6000);
@@ -1101,6 +1101,7 @@
         // v9.55: escáneres personales (Zebra DS2278, uno por persona). escaneres/<ID> = { persona, ts }.
         let escaneres = {};
         let preprensaLog = [];
+        let inventario = {};   // v9.93: imprenta/inventario = { papel:{<clave>:{nombre,stock,min,ts}}, alertas:{<id>:{...}}, consumo:{<id>:{...}}, movPapel:{push} }
         let noAparecio = {};   // v9.85: imprenta/noAparecio/<clave> = escaneos que no están en NINGUNA hoja (ni producción ni muestras)
         let fechasEntrega = {}; // v9.79: imprenta/fechasEntrega/<llave> = { fecha, original, ts } — fecha cambiada en la app
         let restauradas = {}; // v9.69: imprenta/restauradas/<grupoId> = ts — "♻️ Restaurar" ignora el historial anterior a ese momento // v9.62: imprenta/preprensaLog (push) = { ts, ini, ord, muestra, titulo, persona, mins }
@@ -1244,6 +1245,7 @@
                     restauradas = data.restauradas || {};
                     fechasEntrega = data.fechasEntrega || {};
                     noAparecio = data.noAparecio || {};
+                    inventario = data.inventario || {};
                     // Restaurar órdenes manuales (union_results) guardadas en Firebase
                     const rawMO = data.manualOrders;
                     if (rawMO) {
@@ -1465,6 +1467,7 @@
         // Sin "quién" a propósito (evita pedirle nombre a cada persona en cada escaneo).
         function logMove(o, from, to, mecanismo, extra) {
             if (!from || !to || from === to) return;
+            if (from === 'impresion') try { descontarPapelOrden_(o); } catch (err) { console.error(err); }
             moveLog.unshift({ ordId: o.id, titulo: o.titulo || o.baseTitulo || o.id, from, to, mecanismo, ts: Date.now(), ...(extra || {}) });
             if (moveLog.length > 3000) moveLog = moveLog.slice(0, 3000);
         }
@@ -2177,6 +2180,7 @@
                 cliente: '', cantidad,
                 tabloidesSrc: tabs, ppt: 8, portaPpt: 2,
                 paginas: tabs * 8,
+                papelHoja: col(row, 'tamaño', 'tamano') || papel, // v9.93: el papel exacto (col. Tamaño), para inventario
                 tipoInteriores: colorBn.toLowerCase().includes('bn') || colorBn.toLowerCase().includes('b/n') ? 'byn' : 'color',
                 gramaje: tipo === 'port_sub' ? 'grueso' : detectGramaje(papel),
                 tipoEncuadernacion: enc,
@@ -2663,6 +2667,7 @@
                 }
                 await saveBoard();
                 recordSyncSuccess_();
+                try { revisarAlertasPapel_(); } catch (err) { console.error(err); }
                 warnings.forEach(w => recordSyncFail_('sync parcial: ' + w.substring(0, 60)));
 
                 const ahora = new Date().toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
@@ -3198,6 +3203,8 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 ['resumen', '🏠', 'Resumen'], ['kpi', '📊', 'KPIs'], ['stats', '⏱', 'Tiempos'], ['personas', '👤', 'Personas y máquinas'],
                 ['§', 'ESCÁNERES'],
                 ['escaneres', '📟', 'Escáneres'], ['scan_log', '🔍', 'No encontrados', scanLog.length],
+                ['§', 'ALMACÉN'],
+                ['inventario', '🗃️', 'Inventario', alertasPapelActivas_().length + tonerBajos_().length],
                 ['§', 'PANTALLA'],
                 ['tv', '📺', 'TV'],
             ];
@@ -3219,6 +3226,205 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         : _esAdmin
         ? `<button class="side-btn on" title="Regresar a ver todo" onclick="verComoPiso_(false)"><span class="side-ic">👑</span><span class="side-label">Volver a modo admin</span></button>`
         : `<button class="side-btn" title="Solo el administrador: entra con tu cuenta de Google para ver reportes, escáneres y configuración" onclick="entrarConGoogle_()"><span class="side-ic">🔑</span><span class="side-label">Entrar como admin</span></button>`}</div>`;
+        }
+        // ═══════════════════════════════════════════════════
+        //  v9.93 (Kevin): INVENTARIO de papel y tóner + aviso de pedir papel
+        // ═══════════════════════════════════════════════════
+        // Papel: cada orden de impresión trae su papel exacto (col. "Tamaño" de Impresion org, ej. "Bond 47.5x32cm")
+        // y cuántas hojas lleva (tabloides). Existencia en HOJAS. Cuando una orden SALE de Impresión se descuentan
+        // sus hojas una sola vez (inventario/consumo/<id>) — solo de papeles que ya tienen conteo.
+        // Aviso: orden de más de cfg.alertaTabsPapel hojas, o que no alcanza con lo que hay → "Pedir papel".
+        const papelKey_ = n => String(n || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 60);
+        const fmtN_ = n => Math.round(+n || 0).toLocaleString('es-MX');
+        const limiteTabsPapel_ = () => +cfg.alertaTabsPapel || 1000;
+        function ordenesImpPapel_() { return orders.filter(o => !o._merged && !o._prueba && o.etapa === 'impresion' && (o.tabloidesSrc || 0) > 0 && o.papelHoja); }
+        function papelesInfo_() {
+            const inv = (inventario && inventario.papel) || {}, m = {};
+            Object.entries(inv).forEach(([k, v]) => { m[k] = { key: k, nombre: v.nombre || k, stock: +v.stock || 0, min: +v.min || 0, contado: true, ts: v.ts, necesita: 0, ords: [] }; });
+            ordenesImpPapel_().forEach(o => {
+                const k = papelKey_(o.papelHoja); if (!k) return;
+                if (!m[k]) m[k] = { key: k, nombre: o.papelHoja, stock: 0, min: 0, contado: false, necesita: 0, ords: [] };
+                m[k].necesita += o.tabloidesSrc; m[k].ords.push(o);
+            });
+            return Object.values(m).map(p => ({ ...p, quedan: p.stock - p.necesita, falta: p.contado && (p.stock - p.necesita < p.min) }))
+                .sort((a, b) => (b.falta - a.falta) || (b.contado - a.contado) || (b.necesita - a.necesita));
+        }
+        function alertasPapelActivas_() {
+            const al = (inventario && inventario.alertas) || {};
+            return Object.entries(al).filter(([, a]) => a && !a.visto).map(([k, a]) => ({ k, ...a })).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+        }
+        function tonerBajos_() {
+            return Object.keys(TONER_LABELS).filter(k => { const st = +(cfg.tonerStock || {})[k] || 0, mn = +(cfg.tonerMin || {})[k] || 0; return st <= mn; });
+        }
+        // Se llama después de cada sync (en todas las compus): crea UNA alerta por orden grande (transaction = sin duplicados).
+        function revisarAlertasPapel_() {
+            const lim = limiteTabsPapel_(), al = (inventario && inventario.alertas) || {};
+            const info = {}; papelesInfo_().forEach(p => info[p.key] = p);
+            ordenesImpPapel_().forEach(o => {
+                const k = papelKey_(o.papelHoja), p = info[k];
+                const grande = o.tabloidesSrc >= lim, noAlcanza = p && p.contado && p.quedan < p.min;
+                if (!grande && !noAlcanza) return;
+                const id = String(o.id).replace(/[.#$\[\]\/]/g, '_');
+                if (al[id]) return;
+                const a = { ts: Date.now(), ordId: o.id, titulo: o.baseTitulo || o.titulo || o.id, tabs: o.tabloidesSrc, papel: o.papelHoja,
+                    motivo: grande ? 'grande' : 'no-alcanza', stock: p && p.contado ? p.stock : null, necesita: p ? p.necesita : o.tabloidesSrc, visto: null };
+                _ref.child('inventario/alertas/' + id).transaction(cur => cur ? undefined : a).then(r => {
+                    if (r && r.committed) { inventario.alertas = { ...(inventario.alertas || {}), [id]: a }; render(); }
+                }).catch(() => { });
+            });
+        }
+        function marcarAlertaPapel_(k) {
+            const por = (_usuario && _usuario.email) ? _usuario.email.split('@')[0] : '';
+            if (inventario.alertas && inventario.alertas[k]) inventario.alertas[k] = { ...inventario.alertas[k], visto: Date.now(), por };
+            _ref.child('inventario/alertas/' + k).update({ visto: Date.now(), por }).catch(() => { });
+            render();
+        }
+        function movPapel_(key, nombre, nuevo, delta, motivo) {
+            _ref.child('inventario/movPapel').push({ key, nombre, delta, stock: nuevo, motivo, quien: (_usuario && _usuario.email ? _usuario.email.split('@')[0] : '') || _personaActual || '', ts: Date.now() }).catch(() => { });
+        }
+        function ajustarPapel_(key, nombre, delta, motivo) {
+            if (!key || !delta) return Promise.resolve();
+            let nuevo = 0;
+            return _ref.child('inventario/papel/' + key).transaction(cur => {
+                const c = cur || { nombre, stock: 0, min: 0 };
+                nuevo = Math.max(0, (+c.stock || 0) + delta);
+                return { ...c, nombre: c.nombre || nombre, stock: nuevo, ts: Date.now() };
+            }).then(r => {
+                if (!r || !r.committed) return;
+                inventario.papel = { ...(inventario.papel || {}), [key]: r.snapshot.val() };
+                movPapel_(key, nombre, nuevo, delta, motivo); render();
+            }).catch(err => showToast('⚠️ No se pudo guardar el papel: ' + (err.code || err.message), 6000));
+        }
+        function llegoPapel_(key, nombre, inputId) {
+            if (!soloJefe_('Cambiar el inventario')) return;
+            const v = Math.round(+document.getElementById(inputId).value || 0);
+            if (v <= 0) { showToast('Escribe cuántas hojas llegaron'); return; }
+            ajustarPapel_(key, nombre, v, 'llegó').then(() => showToast('➕ ' + fmtN_(v) + ' hojas de ' + nombre, 5000));
+        }
+        function contarPapel_(key, nombre, inputId) {
+            if (!soloJefe_('Cambiar el inventario')) return;
+            const raw = document.getElementById(inputId).value;
+            if (raw === '') { showToast('Escribe cuántas hojas hay (conteo físico)'); return; }
+            const v = Math.max(0, Math.round(+raw || 0));
+            const cur = (inventario.papel || {})[key] || {};
+            const antes = +cur.stock || 0;
+            const val = { nombre: cur.nombre || nombre, stock: v, min: +cur.min || 0, ts: Date.now() };
+            inventario.papel = { ...(inventario.papel || {}), [key]: val };
+            _ref.child('inventario/papel/' + key).set(val).catch(() => { });
+            movPapel_(key, nombre, v, v - antes, 'conteo');
+            showToast('✅ ' + nombre + ': ' + fmtN_(v) + ' hojas (conteo)', 5000); render();
+        }
+        function minPapel_(key, nombre, v) {
+            if (!esJefe_()) return;
+            const cur = (inventario.papel || {})[key] || { nombre, stock: 0 };
+            const val = { ...cur, nombre: cur.nombre || nombre, min: Math.max(0, Math.round(+v || 0)) };
+            inventario.papel = { ...(inventario.papel || {}), [key]: val };
+            _ref.child('inventario/papel/' + key).set(val).catch(() => { });
+        }
+        function quitarPapel_(key, nombre) {
+            if (!soloJefe_('Cambiar el inventario') || !confirm('¿Quitar "' + nombre + '" del inventario? (Si alguna orden lo usa, vuelve a aparecer sin conteo)')) return;
+            if (inventario.papel) delete inventario.papel[key];
+            _ref.child('inventario/papel/' + key).set(null).catch(() => { });
+            render();
+        }
+        function nuevoPapel_() {
+            if (!soloJefe_('Cambiar el inventario')) return;
+            const n = (prompt('Nombre del papel (como viene en la columna "Tamaño" de Impresion org, ej. "Bond 47.5x32cm"):') || '').trim();
+            if (!n) return;
+            const k = papelKey_(n);
+            if ((inventario.papel || {})[k]) { showToast('Ese papel ya está'); return; }
+            const val = { nombre: n, stock: 0, min: 0, ts: Date.now() };
+            inventario.papel = { ...(inventario.papel || {}), [k]: val };
+            _ref.child('inventario/papel/' + k).set(val).catch(() => { });
+            render();
+        }
+        // Al salir de Impresión: descuenta sus hojas (una sola vez por orden, aunque la regresen y la vuelvan a pasar).
+        function descontarPapelOrden_(o) {
+            if (!o || o._prueba || !o.papelHoja || !(o.tabloidesSrc > 0)) return;
+            const key = papelKey_(o.papelHoja);
+            if (!key || !((inventario.papel || {})[key])) return; // papel sin conteo todavía: no se lleva
+            const id = String(o.id).replace(/[.#$\[\]\/]/g, '_');
+            const reg = { tabs: o.tabloidesSrc, papel: o.papelHoja, ts: Date.now() };
+            _ref.child('inventario/consumo/' + id).transaction(cur => cur ? undefined : reg).then(r => {
+                if (!r || !r.committed) return;
+                const antes = +((inventario.papel || {})[key] || {}).stock || 0, min = +((inventario.papel || {})[key] || {}).min || 0;
+                ajustarPapel_(key, o.papelHoja, -o.tabloidesSrc, 'orden ' + o.id).then(() => {
+                    const ahora = +((inventario.papel || {})[key] || {}).stock || 0;
+                    if (antes > min && ahora <= min) {
+                        const k2 = 'bajo_' + key + '_' + new Date().toISOString().slice(0, 10);
+                        _ref.child('inventario/alertas/' + k2).transaction(cur => cur ? undefined : { ts: Date.now(), motivo: 'bajo', papel: o.papelHoja, stock: ahora, min, visto: null }).catch(() => { });
+                    }
+                });
+            }).catch(() => { });
+        }
+        function tonerInvHTML_() {
+            return `      <div style="background:#1e293b;border-radius:12px;padding:12px;margin-top:0">
+        <div style="font-size:12px;color:#a78bfa;font-weight:700;letter-spacing:.5px;margin-bottom:4px">🖨️ INVENTARIO DE TÓNER</div>
+        <div style="font-size:11px;color:#475569;margin-bottom:8px">Se controla escaneando los códigos T&lt;máquina&gt;&lt;color&gt;+/- (ej. T1350C+, T10010K-, TBYNK+). La existencia y el mínimo también se pueden corregir a mano aquí (ej. tras un recuento físico).</div>
+        ${[
+            { titulo: '1350 (Color 1352 / 1351 / 1353 — comparten tóner)', prefijo: '1350', cols: ['C', 'M', 'Y', 'K'] },
+            { titulo: '10010 (Color)', prefijo: '10010', cols: ['C', 'M', 'Y', 'K'] },
+            { titulo: 'B/N (OCE 6320 / Titan 6180 — comparten tóner)', prefijo: 'byn', cols: ['K'] },
+        ].map((grupo, i) => `
+        <div style="margin-top:${i === 0 ? '0' : '10'}px">
+          <div style="font-size:11px;color:#64748b;margin-bottom:4px">${grupo.titulo}</div>
+          <div class="g2">
+            ${grupo.cols.map(col => {
+                const key = grupo.prefijo + '_' + col;
+                const nombre = { C: 'Cyan', M: 'Magenta', Y: 'Yellow', K: 'Black' }[col];
+                const stock = (cfg.tonerStock && cfg.tonerStock[key] != null) ? cfg.tonerStock[key] : 0;
+                const min = (cfg.tonerMin && cfg.tonerMin[key] != null) ? cfg.tonerMin[key] : 0;
+                const bajo = stock <= min;
+                return `<div style="background:#1e293b;border:1px solid ${bajo ? '#7f1d1d' : '#334155'};border-radius:8px;padding:8px">
+                  <div style="font-size:12px;color:${bajo ? '#f87171' : '#cbd5e1'};font-weight:700;margin-bottom:6px">${nombre}${bajo ? ' ⚠️' : ''}</div>
+                  <div style="display:flex;gap:6px;align-items:center">
+                    <div style="flex:1"><div style="font-size:10px;color:#64748b">Existencia</div><input class="inp" type="number" min="0" step="1" value="${stock}" onchange="cfg={...cfg,tonerStock:{...cfg.tonerStock,'${key}':+this.value}};saveBoard();render()" style="margin-top:2px"></div>
+                    <div style="flex:1"><div style="font-size:10px;color:#64748b">Mínimo</div><input class="inp" type="number" min="0" step="1" value="${min}" onchange="cfg={...cfg,tonerMin:{...cfg.tonerMin,'${key}':+this.value}};saveBoard();render()" style="margin-top:2px"></div>
+                  </div>
+                </div>`;
+            }).join('')}
+          </div>
+        </div>`).join('')}
+      </div>`;
+        }
+        function inventarioHTML_() {
+            const al = alertasPapelActivas_(), ps = papelesInfo_(), lim = limiteTabsPapel_();
+            const fh = t => t ? new Date(t).toLocaleString('es', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+            const alTxt = a => a.motivo === 'bajo' ? `<b>${e(a.papel)}</b> llegó a su mínimo: quedan <b>${fmtN_(a.stock)}</b> hojas`
+                : `<b>${e(a.ordId)}</b> ${e(a.titulo)} necesita <b>${fmtN_(a.tabs)} hojas</b> de <b>${e(a.papel)}</b>` + (a.stock != null ? ` · hay ${fmtN_(a.stock)}, todo lo de impresión pide ${fmtN_(a.necesita)}` : ' · ese papel no tiene conteo') + (a.motivo === 'no-alcanza' ? ' — <b style="color:#f87171">NO ALCANZA</b>' : '');
+            const id = (p, s) => 'pp_' + s + '_' + p.key;
+            return `<div style="padding:14px;max-width:1100px">
+      <div style="font-size:18px;font-weight:800;color:#f1f5f9;margin-bottom:2px">🗃️ Inventario</div>
+      <div style="font-size:12px;color:#64748b;margin-bottom:14px">Papel en HOJAS (tabloides). Cuando una orden sale de Impresión se descuentan sus hojas solas. Haz un conteo físico de vez en cuando para corregir mermas.</div>
+      ${al.length ? `<div style="background:#2a1a05;border:1px solid #b45309;border-radius:12px;padding:10px 12px;margin-bottom:14px">
+        <div style="font-size:13px;font-weight:800;color:#fbbf24;margin-bottom:6px">📄 Pedir papel (${al.length})</div>
+        ${al.map(a => `<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-top:1px solid #3b2a10;font-size:12.5px;color:#e2e8f0">
+          <div style="flex:1">${alTxt(a)} <span style="color:#64748b;font-size:11px">· ${fh(a.ts)}</span></div>
+          <button class="btn btn-sm" onclick="marcarAlertaPapel_('${e(a.k)}')" style="white-space:nowrap">✓ Ya se pidió</button></div>`).join('')}
+      </div>` : ''}
+      <div style="background:#1e293b;border-radius:12px;padding:12px;margin-bottom:14px">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+          <div style="font-size:14px;font-weight:800;color:#f1f5f9;flex:1">📄 Papel</div>
+          <label style="font-size:12px;color:#94a3b8">Avisar si una orden pide más de <input class="inp" type="number" min="1" value="${lim}" onchange="cfg.alertaTabsPapel=+this.value||1000;saveBoard();render()" style="width:90px;display:inline-block;margin:0 4px"> hojas</label>
+          <button class="btn btn-sm" onclick="nuevoPapel_()">+ Papel</button>
+        </div>
+        <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px">
+          <tr style="color:#64748b;font-size:11px;background:#0f172a"><td style="padding:7px 8px">Papel</td><td style="padding:7px 8px;text-align:right">Hay</td><td style="padding:7px 8px;text-align:right">Piden (en impresión)</td><td style="padding:7px 8px;text-align:right">Quedarían</td><td style="padding:7px 8px">Mínimo</td><td style="padding:7px 8px">Llegó papel</td><td style="padding:7px 8px">Conteo físico</td><td></td></tr>
+          ${ps.length ? ps.map(p => `<tr style="border-top:1px solid #0f172a;background:${p.falta ? '#2d0a0a' : 'transparent'}">
+            <td style="padding:7px 8px;color:#e2e8f0;font-weight:700">${e(p.nombre)}${p.ords.length ? `<div style="font-size:10.5px;color:#64748b;font-weight:400">${p.ords.length} orden${p.ords.length === 1 ? '' : 'es'}: ${p.ords.slice(0, 4).map(o => e(o.id) + ' (' + fmtN_(o.tabloidesSrc) + ')').join(', ')}${p.ords.length > 4 ? '…' : ''}</div>` : ''}</td>
+            <td style="padding:7px 8px;text-align:right;color:${p.contado ? '#e2e8f0' : '#64748b'}">${p.contado ? fmtN_(p.stock) : 'sin conteo'}</td>
+            <td style="padding:7px 8px;text-align:right;color:#fbbf24">${p.necesita ? fmtN_(p.necesita) : '—'}</td>
+            <td style="padding:7px 8px;text-align:right;font-weight:800;color:${!p.contado ? '#64748b' : p.falta ? '#f87171' : '#4ade80'}">${p.contado ? fmtN_(p.quedan) + (p.falta ? ' ⚠️' : '') : '—'}</td>
+            <td style="padding:7px 8px">${p.contado ? `<input class="inp" type="number" min="0" value="${p.min}" onchange="minPapel_('${p.key}','${e(p.nombre).replace(/'/g, '')}',this.value);render()" style="width:80px;margin:0">` : ''}</td>
+            <td style="padding:7px 8px;white-space:nowrap">${p.contado ? `<input class="inp" id="${id(p, 'l')}" type="number" min="0" placeholder="hojas" style="width:80px;margin:0;display:inline-block"> <button class="btn btn-sm" onclick="llegoPapel_('${p.key}','${e(p.nombre).replace(/'/g, '')}','${id(p, 'l')}')">➕</button>` : ''}</td>
+            <td style="padding:7px 8px;white-space:nowrap"><input class="inp" id="${id(p, 'c')}" type="number" min="0" placeholder="${p.contado ? 'hojas' : 'empezar'}" style="width:80px;margin:0;display:inline-block"> <button class="btn btn-sm" onclick="contarPapel_('${p.key}','${e(p.nombre).replace(/'/g, '')}','${id(p, 'c')}')">✓</button></td>
+            <td style="padding:7px 4px">${p.contado ? `<button onclick="quitarPapel_('${p.key}','${e(p.nombre).replace(/'/g, '')}')" title="Quitar del inventario" style="background:none;border:none;color:#475569;cursor:pointer">✕</button>` : ''}</td>
+          </tr>`).join('') : `<tr><td colspan="8" style="padding:14px;color:#64748b;text-align:center">Todavía no hay papeles. Aparecen solos cuando hay órdenes en Impresión, o agrégalos con "+ Papel".</td></tr>`}
+        </table></div>
+        <div style="font-size:11px;color:#64748b;margin-top:8px">Para empezar a llevar un papel: cuenta las hojas que hay y escríbelas en "Conteo físico" ✓. Desde ahí se descuenta solo.</div>
+      </div>
+      ${tonerInvHTML_()}
+    </div>`;
         }
         // v9.84: página 📟 Escáneres — todo lo de escáneres junto (antes estaba en ⚙️).
         function escaneresPaginaHTML() {
@@ -3298,7 +3504,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
       <div class="main-col">
         <div style="background:#1e293b;padding:10px 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-bottom:1px solid #334155;position:sticky;top:0;z-index:30">${hdrHTML()}</div>
         ${avisoMaquinasHTML()}
-        <div id="mc">${V === 'resumen' ? resumenDiaHTML() : V === 'kpi' ? kpiHTML() : V === 'stats' ? statsHTML() : V === 'personas' ? personasHTML() : V === 'scan_log' ? scanLogHTML() : V === 'salida' ? salidaHTML() : V === 'escaneres' ? escaneresPaginaHTML() : VISTAS_PROPIAS.has(V) ? BOARD_VIEWS[V]() : tableroConFiltroHTML()}</div>
+        <div id="mc">${V === 'resumen' ? resumenDiaHTML() : V === 'kpi' ? kpiHTML() : V === 'stats' ? statsHTML() : V === 'personas' ? personasHTML() : V === 'scan_log' ? scanLogHTML() : V === 'salida' ? salidaHTML() : V === 'escaneres' ? escaneresPaginaHTML() : V === 'inventario' ? inventarioHTML_() : VISTAS_PROPIAS.has(V) ? BOARD_VIEWS[V]() : tableroConFiltroHTML()}</div>
       </div>
     </div>
     ${modalId !== undefined ? modalHTML() : ''}${showCfg ? cfgHTML() : ''}${showSync ? syncHTML() : ''}${showAccesos ? accesosHTML() : ''}${avisoMaqModalHTML()}${avisoHoyModalHTML()}`;
@@ -3375,6 +3581,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                     ? `${_esAdmin ? `<button class="btn btn-sm" onclick="openAccesos_()" style="background:#1a0b2e;color:#c084fc;border:1px solid #5b21b6;white-space:nowrap">👥 Accesos</button>` : ''}
       <button onclick="salir_()" title="Sesión: ${e(_usuario.email || '')} — clic para cerrar sesión" style="padding:5px 10px;border-radius:8px;border:1px solid #334155;background:transparent;color:#94a3b8;font-size:11px;cursor:pointer;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis">👤 ${e((_usuario.email || '').split('@')[0])}</button>`
                     : `<button onclick="entrarConGoogle_()" title="Pronto la app va a pedir cuenta de Google. Entra ya para no quedarte fuera" style="padding:5px 10px;border-radius:8px;border:1px solid #92400e;background:#2a1a05;color:#f59e0b;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap">🔒 Entrar con Google</button>`}
+      ${esJefe_() && alertasPapelActivas_().length ? `<button onclick="setV('inventario')" title="Órdenes grandes o papel por acabarse" style="padding:5px 10px;border-radius:8px;border:1px solid #b45309;background:#2a1a05;color:#fbbf24;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap;animation:pulse 2s infinite">📄 Pedir papel (${alertasPapelActivas_().length})</button>` : ''}
       ${esJefe_() ? `<button class="btn btn-p" onclick="openNew()" style="white-space:nowrap">+ Nueva Orden</button>` : ''}
     </div>`;
         }
@@ -6042,34 +6249,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         </div>
       </div>
       ${secs.map(sec => `<div style="background:#0f172a;border-radius:10px;padding:12px;margin-top:12px"><div style="font-size:12px;color:${sec.color};font-weight:700;letter-spacing:.5px;margin-bottom:4px">${sec.title}</div><div class="g2">${sec.items.map(([l, p, s]) => inp(l, p, s)).join('')}</div></div>`).join('')}
-      <div style="background:#0f172a;border-radius:10px;padding:12px;margin-top:12px">
-        <div style="font-size:12px;color:#a78bfa;font-weight:700;letter-spacing:.5px;margin-bottom:4px">🖨️ INVENTARIO DE TÓNER</div>
-        <div style="font-size:11px;color:#475569;margin-bottom:8px">Se controla escaneando los códigos T&lt;máquina&gt;&lt;color&gt;+/- (ej. T1350C+, T10010K-, TBYNK+). La existencia y el mínimo también se pueden corregir a mano aquí (ej. tras un recuento físico).</div>
-        ${[
-            { titulo: '1350 (Color 1352 / 1351 / 1353 — comparten tóner)', prefijo: '1350', cols: ['C', 'M', 'Y', 'K'] },
-            { titulo: '10010 (Color)', prefijo: '10010', cols: ['C', 'M', 'Y', 'K'] },
-            { titulo: 'B/N (OCE 6320 / Titan 6180 — comparten tóner)', prefijo: 'byn', cols: ['K'] },
-        ].map((grupo, i) => `
-        <div style="margin-top:${i === 0 ? '0' : '10'}px">
-          <div style="font-size:11px;color:#64748b;margin-bottom:4px">${grupo.titulo}</div>
-          <div class="g2">
-            ${grupo.cols.map(col => {
-                const key = grupo.prefijo + '_' + col;
-                const nombre = { C: 'Cyan', M: 'Magenta', Y: 'Yellow', K: 'Black' }[col];
-                const stock = (cfg.tonerStock && cfg.tonerStock[key] != null) ? cfg.tonerStock[key] : 0;
-                const min = (cfg.tonerMin && cfg.tonerMin[key] != null) ? cfg.tonerMin[key] : 0;
-                const bajo = stock <= min;
-                return `<div style="background:#1e293b;border:1px solid ${bajo ? '#7f1d1d' : '#334155'};border-radius:8px;padding:8px">
-                  <div style="font-size:12px;color:${bajo ? '#f87171' : '#cbd5e1'};font-weight:700;margin-bottom:6px">${nombre}${bajo ? ' ⚠️' : ''}</div>
-                  <div style="display:flex;gap:6px;align-items:center">
-                    <div style="flex:1"><div style="font-size:10px;color:#64748b">Existencia</div><input class="inp" type="number" min="0" step="1" value="${stock}" oninput="cfg={...cfg,tonerStock:{...cfg.tonerStock,'${key}':+this.value}};saveBoard();render()" style="margin-top:2px"></div>
-                    <div style="flex:1"><div style="font-size:10px;color:#64748b">Mínimo</div><input class="inp" type="number" min="0" step="1" value="${min}" oninput="cfg={...cfg,tonerMin:{...cfg.tonerMin,'${key}':+this.value}};saveBoard();render()" style="margin-top:2px"></div>
-                  </div>
-                </div>`;
-            }).join('')}
-          </div>
-        </div>`).join('')}
-      </div>
+      <div style="font-size:11px;color:#64748b;background:#0f172a;border:1px dashed #334155;border-radius:8px;padding:8px 10px;margin-top:12px">🖨️ El inventario de tóner y papel ahora está en <b style="color:#a78bfa;cursor:pointer" onclick="closeCfg();setV('inventario')">🗃️ Inventario</b> (menú de la izquierda).</div>
       <div style="display:flex;justify-content:flex-end;margin-top:18px"><button class="btn btn-g" onclick="closeCfg()">Cerrar</button></div>
     </div>
   </div>`;
