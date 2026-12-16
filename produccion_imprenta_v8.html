@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.91';
+        const APP_VERSION = 'v9.92';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -7245,13 +7245,23 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         //  - cada lectura queda en Firebase imprenta/scanEmpacadoLog con quién, qué escáner, en qué paso iba y
         //    si se mandó o se bloqueó; al Excel se le agrega el parámetro "quien" (el script puede ignorarlo).
         let _confirmaEmpacado = { k: '', t: 0 };
+        const PERSONAS_IMPRESION_ = new Set(['Hector', 'Ella', 'Noriko', 'Adolfo', 'Sara']);
         function escaneoEmpacado_(raw2, pre, silent) {
-            // v9.91 (Kevin): HE, DI, KE, IS, AD eran de personas de impresión que ya no están — ya no mandan nada.
+            // v9.92 (Kevin): HE, DI, KE, IS, AD son códigos de IMPRESIÓN y vienen en la misma hoja que los demás códigos
+            // (la T viene en otra hoja), así que en acabados se escanean por error. Solo funcionan si los escanea alguien
+            // de impresión (persona o máquina de impresión); a cualquier otro no le hacen nada.
             if (pre !== 'T') {
-                _ref.child('scanEmpacadoLog').push({ ts: Date.now(), raw: raw2, codigo: pre, persona: _personaActual || null, esc: _escId || null, resultado: 'codigo-viejo' }).catch(() => { });
+                const mq = _maquinaActual && MAQUINAS.find(m => m.label === _maquinaActual || m.fisica === _maquinaActual);
+                const deImpresion = PERSONAS_IMPRESION_.has(_personaActual || '') || (mq && esMaqImpresion_(mq));
+                if (deImpresion) {
+                    _ref.child('scanEmpacadoLog').push({ ts: Date.now(), raw: raw2, codigo: pre, persona: _personaActual || null, esc: _escId || null, maquina: _maquinaActual || null, resultado: 'enviado-impresion' }).catch(() => { });
+                    sendScanToSheets(raw2, _personaActual || '');
+                    return true;
+                }
+                _ref.child('scanEmpacadoLog').push({ ts: Date.now(), raw: raw2, codigo: pre, persona: _personaActual || null, esc: _escId || null, maquina: _maquinaActual || null, resultado: 'bloqueado-no-impresion' }).catch(() => { });
                 if (!silent) {
-                    showToast('🚫 Ese código (' + pre + ') era de una persona de impresión que ya no está — ya no se usa y NO se mandó. Escanea la I o la P de la orden.', 10000);
-                    showScanFlash(raw2.replace(/%W/g, ' ').slice(0, 24), '🚫 Código viejo de impresión — no se usa', '#ef4444');
+                    showToast('🚫 Ese código (' + pre + ') es de IMPRESIÓN — aquí no sirve y NO se mandó. Escanea la I o la P de la orden.', 10000);
+                    showScanFlash(raw2.replace(/%W/g, ' ').slice(0, 24), '🚫 Código de impresión — aquí no sirve', '#ef4444');
                 }
                 return false;
             }
