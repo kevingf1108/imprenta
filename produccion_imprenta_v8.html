@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.95';
+        const APP_VERSION = 'v9.96';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -1172,6 +1172,16 @@
         let muestrasPorSemana = null; // null = aún no cargado; { ok, columnaUsada, semanas:[{semana,cantidad}], dias:[{dia,cantidad}] } — ver cargarMuestrasPorSemana()
         let muestrasVista = 'semana'; // 'semana' | 'dia' — qué desglose se muestra en la tarjeta de KPIs
         let autoSync = false, _autoSyncInt = null, _syncing = false, _fbReady = false;
+        // v9.96: etapaMap se guarda SOLO con las claves que esta compu cambió (antes se reescribía
+        // completo y una compu a media sincronización — que ignora lo que llega de Firebase — regresaba
+        // las tarjetas que otra compu acababa de mover, p. ej. 304381 de Termo a Hotmelt).
+        let _etapaBase = {}, _snapPerdida = false, _onSnap_ = null;
+        function etapaPatch_(patch) {
+            Object.keys(etapaMap).forEach(k => { if (etapaMap[k] !== _etapaBase[k]) patch['etapaMap/' + k] = etapaMap[k]; });
+            Object.keys(_etapaBase).forEach(k => { if (!(k in etapaMap)) patch['etapaMap/' + k] = null; });
+            _etapaBase = { ...etapaMap };
+            return patch;
+        }
 
         // ── Salud de sync (2026-09-10) ──────────────────────────────────────
         // Indicador local (por dispositivo, no se comparte por Firebase — cada
@@ -1198,8 +1208,8 @@
             <div style="font-size:13px;color:#475569">Sincronizando con Firebase</div>
           </div>
         </div>`;
-            _ref.on('value', snap => {
-                if (_syncing) return;
+            _ref.on('value', _onSnap_ = snap => {
+                if (_syncing) { _snapPerdida = true; return; }
                 const data = snap.val();
                 const firstLoad = !_fbReady;
                 _fbReady = true;
@@ -1239,7 +1249,7 @@
                     if (!rawH) historial = [];
                     else if (Array.isArray(rawH)) historial = rawH.filter(Boolean);
                     else historial = Object.entries(rawH).filter(([k, v]) => v).map(([k, v]) => ({ ...v, _fbKey: k }));
-                    etapaMap = data.etapaMap || {};
+                    etapaMap = data.etapaMap || {}; _etapaBase = { ...etapaMap };
                     hiddenGroups = data.hiddenGroups || {};
                     notasPersonas = data.notasPersonas || {};
                     const _maqAntes = maqEstado;
@@ -1284,7 +1294,7 @@
             // setHiddenGroup_/removeHiddenGroup_ y pushHistorial()/trimHistorialByAge_ (ver notas
             // en sus declaraciones) — así ninguna pestaña con una copia vieja en memoria puede
             // sobreescribir lo que otra pestaña acaba de agregar.
-            const p = _ref.update({ cfg, statsHistory: statsHistory.filter(r => !r._fbKey), etapaMap, manualOrders, scanLog }).catch(e => {
+            const p = _ref.update(etapaPatch_({ cfg, statsHistory: statsHistory.filter(r => !r._fbKey), manualOrders, scanLog })).catch(e => {
                 try { localStorage.setItem('imp_c', JSON.stringify(cfg)); localStorage.setItem('imp_sh', JSON.stringify(statsHistory)); localStorage.setItem('imp_h', JSON.stringify(historial)); } catch { }
             }).finally(() => { _pendingSaves--; });
             pushLiveStatus();
@@ -1296,7 +1306,7 @@
         function saveBoard() {
             const manualOrders = orders.filter(o => !o._fromSheets);
             _pendingSaves++;
-            const p = _ref.update({ cfg, etapaMap, manualOrders }).catch(e => {
+            const p = _ref.update(etapaPatch_({ cfg, manualOrders })).catch(e => {
                 try { localStorage.setItem('imp_c', JSON.stringify(cfg)); } catch { }
             }).finally(() => { _pendingSaves--; });
             pushLiveStatus();
@@ -2735,6 +2745,8 @@
                 if (btn) btn.disabled = false;
             } finally {
                 _syncing = false;
+                // v9.96: si llegaron cambios de otras compus durante el sync, leerlos ahora
+                if (_snapPerdida && _onSnap_) { _snapPerdida = false; _ref.once('value', _onSnap_); }
             }
         }
 
