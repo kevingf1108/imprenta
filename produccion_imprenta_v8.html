@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.93';
+        const APP_VERSION = 'v9.94';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -1206,11 +1206,18 @@
                 if (data) {
                     cfg = data.cfg ? { ...JSON.parse(JSON.stringify(CFG0)), ...data.cfg } : JSON.parse(JSON.stringify(CFG0));
                     const rawSH = data.statsHistory;
-                    statsHistory = rawSH ? (Array.isArray(rawSH) ? rawSH : Object.values(rawSH)).filter(Boolean) : [];
+                    // v9.94: los tiempos nuevos van en statsLog (uno por uno, con push) — antes TODO el arreglo se
+                    // reescribía desde cualquier compu y una con copia vieja borraba los tiempos de las demás.
+                    statsHistory = [...(rawSH ? (Array.isArray(rawSH) ? rawSH : Object.values(rawSH)).filter(Boolean).filter(r => !r._fbKey) : []),
+                        ...Object.entries(data.statsLog || {}).filter(([, v]) => v).map(([k, v]) => ({ ...v, _fbKey: k }))];
                     const rawSL = data.scanLog;
                     scanLog = rawSL ? (Array.isArray(rawSL) ? rawSL : Object.values(rawSL)).filter(Boolean) : [];
                     const rawML = data.moveLog;
-                    moveLog = rawML ? (Array.isArray(rawML) ? rawML : Object.values(rawML)).filter(Boolean) : [];
+                    // v9.94: movimientos nuevos en moveLog2 (push), mismo problema que statsHistory. Lo más nuevo primero.
+                    moveLog = [...Object.entries(data.moveLog2 || {}).filter(([, v]) => v).map(([k, v]) => ({ ...v, _fbKey: k })),
+                        ...(rawML ? (Array.isArray(rawML) ? rawML : Object.values(rawML)).filter(Boolean).filter(m => !m._fbKey) : [])]
+                        .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+                    if (firstLoad) setTimeout(podarLogsPush_, 20000);
                     // Migrar portadas a grueso (ordId termina en -P o título empieza con PORT)
                     let _migrated = false;
                     statsHistory.forEach(r => {
@@ -1277,7 +1284,7 @@
             // setHiddenGroup_/removeHiddenGroup_ y pushHistorial()/trimHistorialByAge_ (ver notas
             // en sus declaraciones) — así ninguna pestaña con una copia vieja en memoria puede
             // sobreescribir lo que otra pestaña acaba de agregar.
-            const p = _ref.update({ cfg, statsHistory, etapaMap, manualOrders, scanLog, moveLog }).catch(e => {
+            const p = _ref.update({ cfg, statsHistory: statsHistory.filter(r => !r._fbKey), etapaMap, manualOrders, scanLog }).catch(e => {
                 try { localStorage.setItem('imp_c', JSON.stringify(cfg)); localStorage.setItem('imp_sh', JSON.stringify(statsHistory)); localStorage.setItem('imp_h', JSON.stringify(historial)); } catch { }
             }).finally(() => { _pendingSaves--; });
             pushLiveStatus();
@@ -1289,7 +1296,7 @@
         function saveBoard() {
             const manualOrders = orders.filter(o => !o._fromSheets);
             _pendingSaves++;
-            const p = _ref.update({ cfg, etapaMap, manualOrders, moveLog }).catch(e => {
+            const p = _ref.update({ cfg, etapaMap, manualOrders }).catch(e => {
                 try { localStorage.setItem('imp_c', JSON.stringify(cfg)); } catch { }
             }).finally(() => { _pendingSaves--; });
             pushLiveStatus();
@@ -1468,8 +1475,37 @@
         function logMove(o, from, to, mecanismo, extra) {
             if (!from || !to || from === to) return;
             if (from === 'impresion') try { descontarPapelOrden_(o); } catch (err) { console.error(err); }
-            moveLog.unshift({ ordId: o.id, titulo: o.titulo || o.baseTitulo || o.id, from, to, mecanismo, ts: Date.now(), ...(extra || {}) });
-            if (moveLog.length > 3000) moveLog = moveLog.slice(0, 3000);
+            agregarMove_({ ordId: o.id, titulo: o.titulo || o.baseTitulo || o.id, from, to, mecanismo, ts: Date.now(), ...(extra || {}) });
+        }
+        // v9.94: cada movimiento / tiempo se guarda con su propia clave (push) — ninguna compu con copia vieja lo puede borrar.
+        const limpiarUndef_ = o => JSON.parse(JSON.stringify(o));
+        function agregarMove_(rec) {
+            rec = limpiarUndef_(rec);
+            let k = null;
+            try { const r = _ref.child('moveLog2').push(rec); k = r.key; r.catch(() => { }); } catch (err) { console.error(err); }
+            moveLog.unshift(k ? { ...rec, _fbKey: k } : rec);
+        }
+        function agregarStat_(rec) {
+            rec = limpiarUndef_(rec);
+            let k = null;
+            try { const r = _ref.child('statsLog').push(rec); k = r.key; r.catch(() => { }); } catch (err) { console.error(err); }
+            statsHistory.push(k ? { ...rec, _fbKey: k } : rec);
+        }
+        function quitarStat_(r) { if (r && r._fbKey) _ref.child('statsLog/' + r._fbKey).remove().catch(() => { }); }
+        const moveLogViejo_ = () => moveLog.filter(m => !m._fbKey).slice(0, 3000);
+        // Borra de Firebase los movimientos de hace más de 45 días y los tiempos más viejos que la retención (máx. 400 por vez).
+        function podarLogsPush_() {
+            const cutM = Date.now() - 45 * 86400000, mesesS = cfg.retencionStatsMeses || 0;
+            const cutS = mesesS > 0 ? Date.now() - mesesS * 30 * 86400000 : 0;
+            const viejosM = moveLog.filter(m => m._fbKey && (m.ts || 0) < cutM).slice(0, 400);
+            const viejosS = cutS ? statsHistory.filter(r => r._fbKey && (r.ts || 0) < cutS).slice(0, 400) : [];
+            if (!viejosM.length && !viejosS.length) return;
+            const upd = {};
+            viejosM.forEach(m => upd['moveLog2/' + m._fbKey] = null);
+            viejosS.forEach(r => upd['statsLog/' + r._fbKey] = null);
+            _ref.update(upd).catch(() => { });
+            const sm = new Set(viejosM.map(m => m._fbKey)), ss = new Set(viejosS.map(r => r._fbKey));
+            moveLog = moveLog.filter(m => !sm.has(m._fbKey)); statsHistory = statsHistory.filter(r => !ss.has(r._fbKey));
         }
 
         // ═══════════════════════════════════════════════════
@@ -3929,7 +3965,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                     res.empaque += ents.length;
                     const ordId = dig + (muestra ? '-M' : '');
                     if (!moveLog.some(m => m.ordId === ordId && m.to === 'empaque' && m.mecanismo === 'hoja-empacado'))
-                        moveLog.unshift({ ordId, titulo: String(v.fila.nombre || '').trim() || ordId, from: '', to: 'empaque', mecanismo: 'hoja-empacado', ts: Date.now(), nota: 'Encontrada en hoja ' + v.fila.hoja + ' fila ' + v.fila.fila });
+                        agregarMove_({ ordId, titulo: String(v.fila.nombre || '').trim() || ordId, from: '', to: 'empaque', mecanismo: 'hoja-empacado', ts: Date.now(), nota: 'Encontrada en hoja ' + v.fila.hoja + ' fila ' + v.fila.fila });
                     ents.forEach(en => quitar.add(en.ts));
                 } else if (v.tipo === 'en-hoja') {
                     res.enHoja += ents.length;
@@ -4035,7 +4071,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
 
         function deleteStatRecord(ts, ordId) {
             const i = statsHistory.findIndex(r => r.ts === Number(ts) && r.ordId === ordId);
-            if (i >= 0) { statsHistory.splice(i, 1); saveS(); setV('stats'); }
+            if (i >= 0) { quitarStat_(statsHistory[i]); statsHistory.splice(i, 1); saveS(); setV('stats'); }
         }
 
         function limpiarOutliersStats() {
@@ -4066,6 +4102,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             // Siempre borrar registros con menos de 3 min (escaneo accidental)
             statsHistory.filter(r => r.mins > 0 && r.mins < 3).forEach(r => outlierTs.add(r.ts + '|' + r.ordId));
             const before = statsHistory.length;
+            statsHistory.filter(r => outlierTs.has(r.ts + '|' + r.ordId)).forEach(quitarStat_);
             statsHistory = statsHistory.filter(r => !outlierTs.has(r.ts + '|' + r.ordId));
             const n = before - statsHistory.length;
             saveS(); setV('stats');
@@ -7036,7 +7073,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             tiempos.push({ etapa: fromEtapa, label: procLabel, mins, ts, maquinaFisica, persona });
             orders[idx] = { ...orders[idx], tiemposReales: tiempos };
             if (oActual._prueba) { showToast('🧪 Prueba: ' + procLabel + ' ' + mStr(mins) + (maquinaFisica ? ' · ' + maquinaFisica : '') + (persona ? ' · 👤 ' + persona : '') + ' (no cuenta en estadísticas)', 6000); return; }
-            statsHistory.push({ ordId: oActual.id, titulo: oActual.titulo || oActual.baseTitulo || oActual.id, etapa: fromEtapa, label: procLabel, mins, cantidad: oActual.cantidad || 0, hojas: oActual.tabloidesSrc || 0, paginas: oActual.paginas || 0, gramaje: oActual.gramaje || '', tipoInteriores: oActual.tipoInteriores || '', tamano: oActual.tamano || '', maquina: oActual.maquina || '', maquinaFisica, persona, ts });
+            agregarStat_({ ordId: oActual.id, titulo: oActual.titulo || oActual.baseTitulo || oActual.id, etapa: fromEtapa, label: procLabel, mins, cantidad: oActual.cantidad || 0, hojas: oActual.tabloidesSrc || 0, paginas: oActual.paginas || 0, gramaje: oActual.gramaje || '', tipoInteriores: oActual.tipoInteriores || '', tamano: oActual.tamano || '', maquina: oActual.maquina || '', maquinaFisica, persona, ts });
             statsHistory = trimByAge(statsHistory, cfg.retencionStatsMeses);
             autoCalibrate();
         }
