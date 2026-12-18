@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.96';
+        const APP_VERSION = 'v9.97';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -2665,7 +2665,11 @@
                         if (!mv && etapaMap[o.id]) delete etapaMap[o.id];
                         if (mv) etapaMap[o.id] = et;
                         if (o.etapa !== et) callScript(result, et, o.etapa);
-                    } else if (etapaMap[o.id] === 'empaque' && !o._isMuestra && o._fromSheets && String(o.etapa || '').startsWith('acab_') && o.tipo === 'union_result') {
+                    } else if (etapaMap[o.id] === 'empaque' && !o._isMuestra && o._fromSheets && String(o.etapa || '').startsWith('acab_') && o.tipo === 'union_result'
+                        && !moveLog.some(m => m.ordId === o.id && m.to === 'empaque' && m.ts > Date.now() - 30 * 864e5)) {
+                        // v9.97: SOLO si nadie la mandó a Empaque (escaneo/botón) en los últimos 30 días. Si sí, la fila
+                        // en "Acabado org" es nada más que el aviso a la hoja no llegó (se reintenta abajo) — antes la
+                        // regresaba a su etapa vieja (302611 Lau 18-dic, 300192, 301792).
                         // v9.73: la app la tenía en Empaque pero su fila REGRESÓ a "Acabado org" con una etapa
                         // de acabados (alguien la regresó a mano porque se fue a Empacado por error) — manda
                         // la hoja; si no, el sync la volvía a mandar a Empacado (caso 302001, 4-dic).
