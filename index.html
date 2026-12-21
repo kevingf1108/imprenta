@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.97';
+        const APP_VERSION = 'v9.98';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -696,7 +696,7 @@
         // pierdan ni muevan cosas por error — el candado de verdad son las reglas de Firebase.
         let _verComoPiso = (() => { try { return localStorage.getItem('imp_ver_piso') === '1'; } catch { return false; } })();
         const esJefe_ = () => !!_esAdmin && !_verComoPiso;
-        const VISTAS_JEFE = new Set(['resumen', 'kpi', 'stats', 'personas', 'escaneres', 'scan_log', 'inventario']);
+        const VISTAS_JEFE = new Set(['resumen', 'kpi', 'stats', 'personas', 'escaneres', 'scan_log', 'inventario', 'sacar']);
         function soloJefe_(que) {
             if (esJefe_()) return true;
             showToast('🔒 ' + (que || 'Esto') + ' solo lo puede hacer el administrador' + (_esAdmin ? ' (estás en "Ver como trabajador")' : ' — entra con 🔑 abajo del menú'), 6000);
@@ -1102,6 +1102,7 @@
         let escaneres = {};
         let preprensaLog = [];
         let inventario = {};   // v9.93: imprenta/inventario = { papel:{<clave>:{nombre,stock,min,ts}}, alertas:{<id>:{...}}, consumo:{<id>:{...}}, movPapel:{push} }
+        let sacadas = {};     // v9.98: imprenta/sacadas/<grupoId> = ts — piezas sacadas con 🧹 (su orden ya estaba empacada)
         let noAparecio = {};   // v9.85: imprenta/noAparecio/<clave> = escaneos que no están en NINGUNA hoja (ni producción ni muestras)
         let fechasEntrega = {}; // v9.79: imprenta/fechasEntrega/<llave> = { fecha, original, ts } — fecha cambiada en la app
         let restauradas = {}; // v9.69: imprenta/restauradas/<grupoId> = ts — "♻️ Restaurar" ignora el historial anterior a ese momento // v9.62: imprenta/preprensaLog (push) = { ts, ini, ord, muestra, titulo, persona, mins }
@@ -1262,6 +1263,7 @@
                     restauradas = data.restauradas || {};
                     fechasEntrega = data.fechasEntrega || {};
                     noAparecio = data.noAparecio || {};
+                    sacadas = data.sacadas || {};
                     inventario = data.inventario || {};
                     // Restaurar órdenes manuales (union_results) guardadas en Firebase
                     const rawMO = data.manualOrders;
@@ -2649,7 +2651,12 @@
                 orders = [...manual, ...newOrders.map(o => {
                     const local = _snap.find(x => x.id === o.id);
                     let result = o;
-                    if (_legacyUnions.has(o.grupoId) && (o.tipo === 'int_sub' || o.tipo === 'port_sub')) {
+                    if (!o._isMuestra && o.grupoId && sacadas[o.grupoId]) {
+                        // v9.98: sacada con 🧹 — no vuelve aunque su fila siga (o reaparezca) en la hoja; se reintenta marcarla Lista una vez por sesión
+                        result = { ...o, etapa: 'listo', _sacada: true };
+                        if (etapaMap[o.id]) delete etapaMap[o.id];
+                        if (!_sacadaAvisada.has(o.id)) { _sacadaAvisada.add(o.id); callScript(result, 'listo', o.etapa); }
+                    } else if (_legacyUnions.has(o.grupoId) && (o.tipo === 'int_sub' || o.tipo === 'port_sub')) {
                         result = { ...o, _merged: true, etapa: 'listo' };
                     } else if (o._ronda2) {
                         // v9.66: ronda nueva de muestra — solo cuentan los movimientos hechos DESPUÉS de
@@ -2718,6 +2725,7 @@
                 await saveBoard();
                 recordSyncSuccess_();
                 try { revisarAlertasPapel_(); } catch (err) { console.error(err); }
+                try { revisarSueltas_(); } catch (err) { console.error(err); }
                 warnings.forEach(w => recordSyncFail_('sync parcial: ' + w.substring(0, 60)));
 
                 const ahora = new Date().toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
@@ -3252,6 +3260,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                 ['§', 'PRODUCCIÓN'],
                 ['kanban', '📋', 'Tablero'], ['preprensa', '🧩', 'Preprensa'], ['maquinas', '🔧', 'Máquinas'], ['salida', '📦', 'Salida del día'],
                 ['§', 'REPORTES'],
+                ['sacar', '🧹', 'Por sacar / Atrasadas', porSacar_().length],
                 ['resumen', '🏠', 'Resumen'], ['kpi', '📊', 'KPIs'], ['stats', '⏱', 'Tiempos'], ['personas', '👤', 'Personas y máquinas'],
                 ['§', 'ESCÁNERES'],
                 ['escaneres', '📟', 'Escáneres'], ['scan_log', '🔍', 'No encontrados', scanLog.length],
@@ -3439,6 +3448,127 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         </div>`).join('')}
       </div>`;
         }
+        // ── v9.98: 🧹 Por sacar (solo admin) ─────────────────────────────────
+        // Piezas que siguen en el tablero aunque OTRA pieza de la misma orden (mismos 5 dígitos) ya está en
+        // Empacado: forros, pastas, caballetes, interiores que se van dentro del libro y nadie escanea
+        // (30427 Canales: libro 304274 empacado, pasta 304272 y forro 304273 se quedaban en Plastificado).
+        // No se sacan solas — a veces sí se entrega una parte antes que otra — Kevin revisa y aprieta 🧹.
+        let _hojaEmp = {}; // base → { ts, emp:[items en la hoja Empacado] } (buscaritem, cada 3 h)
+        try { _hojaEmp = JSON.parse(localStorage.getItem('imp_hojaemp') || '{}') || {}; } catch { _hojaEmp = {}; }
+        let _revisandoSueltas = false, _psCache = { t: 0, v: [] };
+        const _sacadaAvisada = new Set();
+        const baseOrden_ = o => String((o && (o.grupoId || o.id)) || '').replace(/\D/g, '').slice(0, 5);
+        const etqEt_ = id => ([...ETAPAS, ...ACAB_STEPS].find(x => x && x.id === id) || {}).label || id;
+        const fCorta_ = ts => new Date(ts).toLocaleDateString('es', { day: 'numeric', month: 'short' });
+        function ultMovs_() { const m = {}; moveLog.forEach(x => { if (x && x.ordId && !m[x.ordId]) m[x.ordId] = x; }); return m; } // moveLog: lo más nuevo primero
+        function piezasActivas_() {
+            return orders.filter(o => o && o._fromSheets && !o._isMuestra && !o._merged && !o._prueba && !o._sacada && o.etapa && o.etapa !== 'listo' && o.etapa !== 'empaque');
+        }
+        function senalLocalEmp_(base, ids) {
+            const o2 = orders.find(o => o && !o._isMuestra && baseOrden_(o) === base && !ids.includes(o.id) && o.etapa === 'empaque');
+            if (o2) return o2.id.replace(/-.*/, '') + ' ya está en Empaque';
+            const hace30 = Date.now() - 30 * 864e5;
+            const m = moveLog.find(m => m && m.ts > hace30 && m.ordId && !/-M$/.test(m.ordId) && !ids.includes(m.ordId)
+                && m.ordId.replace(/\D/g, '').slice(0, 5) === base && (m.to === 'empaque' || m.to === 'listo'));
+            if (m) return m.ordId.replace(/-.*/, '') + (m.to === 'listo' ? ' ya se marcó Lista' : ' ya se mandó a Empaque') + ' (' + fCorta_(m.ts) + ')';
+            return null;
+        }
+        function porSacar_() {
+            if (Date.now() - _psCache.t < 1500) return _psCache.v;
+            const um = ultMovs_(), g = {}, out = [];
+            piezasActivas_().forEach(o => { const b = baseOrden_(o); if (b.length === 5) (g[b] = g[b] || []).push(o); });
+            Object.entries(g).forEach(([b, ps]) => {
+                const ids = ps.map(p => p.id);
+                const ult = ps.map(p => um[p.id]).filter(Boolean).sort((a, c) => c.ts - a.ts)[0];
+                if (ult && Date.now() - ult.ts < 12 * 3600e3) return; // se está trabajando
+                let porque = senalLocalEmp_(b, ids);
+                const h = _hojaEmp[b];
+                if (!porque && h && h.emp && h.emp.length) porque = 'En la hoja Empacado: ' + h.emp.slice(0, 4).join(', ');
+                if (porque) out.push({ base: b, piezas: ps, porque, ult });
+            });
+            out.sort((a, c) => ((a.ult && a.ult.ts) || 0) - ((c.ult && c.ult.ts) || 0));
+            _psCache = { t: Date.now(), v: out };
+            return out;
+        }
+        async function revisarSueltas_(forzar) {
+            if (!_esAdmin || _revisandoSueltas || !cfg.scriptUrl) return;
+            _revisandoSueltas = true;
+            try {
+                const um = ultMovs_();
+                const bases = [...new Set(piezasActivas_().filter(o => { const m = um[o.id]; return !m || Date.now() - m.ts > 24 * 3600e3; }).map(baseOrden_))].filter(b => b.length === 5);
+                const dg = x => String(x || '').replace(/\D/g, '');
+                let cambio = false;
+                for (const b of bases) {
+                    const h = _hojaEmp[b];
+                    if (!forzar && h && Date.now() - h.ts < 3 * 3600e3) continue;
+                    try {
+                        const found = await buscarItemHojas_(b);
+                        const emp = [...new Set(found.filter(f => /empac/i.test(f.hoja || '') && (dg(f.item) === b || (dg(f.item).length === 6 && dg(f.item).startsWith(b)))).map(f => dg(f.item)))];
+                        if (emp.length && !(h && h.emp && h.emp.length)) cambio = true;
+                        _hojaEmp[b] = { ts: Date.now(), emp };
+                    } catch (err) { console.warn('buscaritem', b, err); }
+                }
+                try { localStorage.setItem('imp_hojaemp', JSON.stringify(_hojaEmp)); } catch { }
+                _psCache.t = 0;
+                if (cambio || forzar) render();
+            } finally { _revisandoSueltas = false; }
+        }
+        function sacarPiezas_(base) {
+            if (!soloJefe_('Sacar órdenes')) return;
+            _psCache.t = 0;
+            const it = porSacar_().find(x => x.base === base);
+            if (!it) return;
+            if (!confirm('¿Sacar ' + it.piezas.map(p => p.id).join(', ') + ' (' + (it.piezas[0].baseTitulo || '') + ')?\n\n' + it.porque + '\n\nSe marcan Listas en la app y en la hoja.')) return;
+            it.piezas.forEach(p => {
+                const idx = orders.findIndex(x => x.id === p.id);
+                if (idx < 0) return;
+                const from = orders[idx].etapa;
+                orders[idx] = { ...orders[idx], etapa: 'listo', _sacada: true };
+                logMove(orders[idx], from, 'listo', 'sacar-ya-empacada');
+                delete etapaMap[p.id]; clearOrderTimers(p.id); pushHistorial(orders[idx]);
+                callScript(orders[idx], 'listo', from);
+                if (p.grupoId) { sacadas[p.grupoId] = Date.now(); _ref.child('sacadas/' + p.grupoId).set(Date.now()).catch(() => { }); }
+            });
+            _psCache.t = 0;
+            saveS(); render(); showToast('🧹 Se sacó ' + base, 3000);
+        }
+        function atrasadasSinMover_() {
+            const hoy = ymdLocal(new Date()), um = ultMovs_(), g = {};
+            piezasActivas_().filter(o => o.fechaLimite && o.fechaLimite < hoy).forEach(o => { const b = baseOrden_(o) || o.id; (g[b] = g[b] || []).push(o); });
+            return Object.entries(g).map(([b, ps]) => {
+                const ult = ps.map(p => um[p.id]).filter(Boolean).sort((a, c) => c.ts - a.ts)[0];
+                const ent = ps.map(p => p.fechaLimite).sort()[0];
+                return { base: b, piezas: ps, ult, ent, venc: Math.round((new Date(hoy) - new Date(ent)) / 864e5) };
+            }).sort((a, c) => ((a.ult && a.ult.ts) || 0) - ((c.ult && c.ult.ts) || 0));
+        }
+        function porSacarHTML_() {
+            _psCache.t = 0;
+            const ps = porSacar_(), at = atrasadasSinMover_(), enSacar = new Set(ps.map(x => x.base));
+            const dias = ts => Math.floor((Date.now() - ts) / 864e5);
+            const tit = x => e(x.piezas[0].baseTitulo || x.piezas[0].titulo || '');
+            return `<div style="padding:14px;max-width:1100px">
+      <div style="font-size:18px;font-weight:800;color:#f1f5f9;margin-bottom:2px">🧹 Por sacar</div>
+      <div style="font-size:12px;color:#64748b;margin-bottom:12px">Piezas que siguen en el tablero aunque otra parte de la misma orden ya está en Empacado (forros, pastas, caballetes o interiores que van dentro del libro). Revisa y sácalas con el botón: se marcan Listas en la app y en la hoja.
+        ${_revisandoSueltas ? '<b style="color:#fbbf24">⏳ Revisando la hoja Empacado…</b>' : ''} <button class="btn btn-sm" onclick="revisarSueltas_(true);render()">🔄 Revisar otra vez</button></div>
+      ${ps.length ? ps.map(x => `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#0a1f0a;border:1px solid #166534;border-radius:10px;padding:8px 12px;margin-bottom:6px;font-size:12.5px;color:#e2e8f0">
+        <div style="flex:1;min-width:220px"><b style="color:#4ade80;font-size:14px">${e(x.base)}</b> ${tit(x)}<br>
+        <span style="color:#94a3b8">Quedan: ${x.piezas.map(p => e(p.id) + ' (' + e(etqEt_(p.etapa)) + ')').join(', ')} · <span style="color:#86efac">${e(x.porque)}</span> · ${x.ult ? 'último movimiento hace ' + dias(x.ult.ts) + ' días' : 'nunca se escanearon'}</span></div>
+        <button class="btn btn-sm" onclick="sacarPiezas_('${e(x.base)}')" style="background:#14532d;color:#bbf7d0;border:1px solid #166534;white-space:nowrap">🧹 Sacar</button></div>`).join('')
+                : `<div style="color:#64748b;font-size:13px;margin-bottom:10px">No hay piezas sueltas por sacar${_revisandoSueltas ? ' (todavía revisando…)' : ''}.</div>`}
+      <div style="font-size:16px;font-weight:800;color:#f1f5f9;margin:20px 0 2px">🐢 Atrasadas (${at.length})</div>
+      <div style="font-size:12px;color:#64748b;margin-bottom:8px">Ya pasó su fecha de entrega. Primero las que llevan más tiempo sin moverse. "Nunca escaneada" = nadie la ha escaneado: hay que buscarla.</div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px;color:#e2e8f0;min-width:640px">
+        <tr style="color:#64748b;text-align:left"><th style="padding:6px">Orden</th><th>Nombre</th><th>Dónde está</th><th>Entrega</th><th>Último movimiento</th><th style="text-align:right;padding-right:6px">Sin moverse</th></tr>
+        ${at.map(x => `<tr style="border-top:1px solid #1e293b">
+          <td style="padding:6px;font-weight:800;color:${x.piezas.some(p => p.urgente) ? '#f87171' : '#fbbf24'}">${e(x.base)}${enSacar.has(x.base) ? ' 🧹' : ''}</td>
+          <td>${tit(x)}</td>
+          <td>${[...new Set(x.piezas.map(p => etqEt_(p.etapa)))].map(e).join(', ')}</td>
+          <td>${e(x.ent)} <span style="color:#f87171">(${x.venc} d)</span></td>
+          <td style="color:#94a3b8">${x.ult ? fCorta_(x.ult.ts) + ' · ' + e(etqEt_(x.ult.to)) + (x.ult.persona ? ' · ' + e(x.ult.persona) : '') : '—'}</td>
+          <td style="text-align:right;padding-right:6px;font-weight:800;color:${!x.ult || dias(x.ult.ts) >= 7 ? '#f87171' : '#fbbf24'}">${x.ult ? dias(x.ult.ts) + ' días' : 'nunca escaneada'}</td></tr>`).join('')}
+      </table></div>
+    </div>`;
+        }
         function inventarioHTML_() {
             const al = alertasPapelActivas_(), ps = papelesInfo_(), lim = limiteTabsPapel_();
             const fh = t => t ? new Date(t).toLocaleString('es', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
@@ -3556,7 +3686,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
       <div class="main-col">
         <div style="background:#1e293b;padding:10px 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-bottom:1px solid #334155;position:sticky;top:0;z-index:30">${hdrHTML()}</div>
         ${avisoMaquinasHTML()}
-        <div id="mc">${V === 'resumen' ? resumenDiaHTML() : V === 'kpi' ? kpiHTML() : V === 'stats' ? statsHTML() : V === 'personas' ? personasHTML() : V === 'scan_log' ? scanLogHTML() : V === 'salida' ? salidaHTML() : V === 'escaneres' ? escaneresPaginaHTML() : V === 'inventario' ? inventarioHTML_() : VISTAS_PROPIAS.has(V) ? BOARD_VIEWS[V]() : tableroConFiltroHTML()}</div>
+        <div id="mc">${V === 'resumen' ? resumenDiaHTML() : V === 'kpi' ? kpiHTML() : V === 'stats' ? statsHTML() : V === 'personas' ? personasHTML() : V === 'scan_log' ? scanLogHTML() : V === 'salida' ? salidaHTML() : V === 'escaneres' ? escaneresPaginaHTML() : V === 'inventario' ? inventarioHTML_() : V === 'sacar' ? porSacarHTML_() : VISTAS_PROPIAS.has(V) ? BOARD_VIEWS[V]() : tableroConFiltroHTML()}</div>
       </div>
     </div>
     ${modalId !== undefined ? modalHTML() : ''}${showCfg ? cfgHTML() : ''}${showSync ? syncHTML() : ''}${showAccesos ? accesosHTML() : ''}${avisoMaqModalHTML()}${avisoHoyModalHTML()}`;
@@ -3634,6 +3764,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
       <button onclick="salir_()" title="Sesión: ${e(_usuario.email || '')} — clic para cerrar sesión" style="padding:5px 10px;border-radius:8px;border:1px solid #334155;background:transparent;color:#94a3b8;font-size:11px;cursor:pointer;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis">👤 ${e((_usuario.email || '').split('@')[0])}</button>`
                     : `<button onclick="entrarConGoogle_()" title="Pronto la app va a pedir cuenta de Google. Entra ya para no quedarte fuera" style="padding:5px 10px;border-radius:8px;border:1px solid #92400e;background:#2a1a05;color:#f59e0b;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap">🔒 Entrar con Google</button>`}
       ${esJefe_() && alertasPapelActivas_().length ? `<button onclick="setV('inventario')" title="Órdenes grandes o papel por acabarse" style="padding:5px 10px;border-radius:8px;border:1px solid #b45309;background:#2a1a05;color:#fbbf24;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap;animation:pulse 2s infinite">📄 Pedir papel (${alertasPapelActivas_().length})</button>` : ''}
+      ${esJefe_() && porSacar_().length ? `<button onclick="setV('sacar')" title="Piezas cuya orden ya está en Empacado" style="padding:5px 10px;border-radius:8px;border:1px solid #166534;background:#0a1f0a;color:#4ade80;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap">🧹 Por sacar (${porSacar_().length})</button>` : ''}
       ${esJefe_() ? `<button class="btn btn-p" onclick="openNew()" style="white-space:nowrap">+ Nueva Orden</button>` : ''}
     </div>`;
         }
