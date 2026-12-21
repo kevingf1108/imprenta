@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.98';
+        const APP_VERSION = 'v9.99';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -696,7 +696,7 @@
         // pierdan ni muevan cosas por error — el candado de verdad son las reglas de Firebase.
         let _verComoPiso = (() => { try { return localStorage.getItem('imp_ver_piso') === '1'; } catch { return false; } })();
         const esJefe_ = () => !!_esAdmin && !_verComoPiso;
-        const VISTAS_JEFE = new Set(['resumen', 'kpi', 'stats', 'personas', 'escaneres', 'scan_log', 'inventario', 'sacar']);
+        const VISTAS_JEFE = new Set(['resumen', 'kpi', 'stats', 'personas', 'escaneres', 'scan_log', 'inventario', 'sacar', 'muestras2d']);
         function soloJefe_(que) {
             if (esJefe_()) return true;
             showToast('🔒 ' + (que || 'Esto') + ' solo lo puede hacer el administrador' + (_esAdmin ? ' (estás en "Ver como trabajador")' : ' — entra con 🔑 abajo del menú'), 6000);
@@ -1074,7 +1074,7 @@
         //  ESTADO
         // ═══════════════════════════════════════════════════
         // v9.87: cada computadora abre en SU pantalla (imp_inicio en localStorage; ej. imp_solo en la de impresión)
-        const INICIOS_ = [['kanban', '📋 Tablero (todas)'], ['imp_solo', '🖨️ Impresión'], ['imp_hoy', '📅 Imprimir hoy'], ['acab_solo', '✂️ Acabados'], ['salida', '📦 Salida del día'], ['preprensa', '🧩 Preprensa'], ['maquinas', '🔧 Máquinas'], ['muestras', '🔬 Muestras'], ['tv', '📺 TV']];
+        const INICIOS_ = [['kanban', '📋 Tablero (todas)'], ['sigue', '📋 Qué sigue (mi estación)'], ['ranking', '🏆 Ranking'], ['imp_solo', '🖨️ Impresión'], ['imp_hoy', '📅 Imprimir hoy'], ['acab_solo', '✂️ Acabados'], ['salida', '📦 Salida del día'], ['preprensa', '🧩 Preprensa'], ['maquinas', '🔧 Máquinas'], ['muestras', '🔬 Muestras'], ['tv', '📺 TV']];
         const inicioCompu_ = () => { try { const v = localStorage.getItem('imp_inicio'); return INICIOS_.some(x => x[0] === v) ? v : ''; } catch { return ''; } };
         function setInicioCompu_(v) {
             try { if (v) localStorage.setItem('imp_inicio', v); else localStorage.removeItem('imp_inicio'); } catch { }
@@ -1277,7 +1277,7 @@
                 }
                 render();
                 revisarAvisoMaq_();
-                if (firstLoad) { setTimeout(revisarAvisoHoy_, 4000); setInterval(() => { if (_diaRender !== ymdLocal(new Date())) { _diaRender = ymdLocal(new Date()); render(); } revisarAvisoHoy_(); revisarAvisoMaq_(); }, 60000); } // espera al sync de las hojas; cada minuto revisa si ya cambió el día
+                if (firstLoad) { setTimeout(revisarAvisoHoy_, 4000); setInterval(() => { if (_diaRender !== ymdLocal(new Date())) { _diaRender = ymdLocal(new Date()); render(); } revisarAvisoHoy_(); revisarAvisoMaq_(); revisarAvisoMuestras_(); }, 60000); } // espera al sync de las hojas; cada minuto revisa si ya cambió el día
                 if (firstLoad) setTimeout(() => setAutoSync(true), 500);
                 if (firstLoad) { publicarEstadoApi_(); setInterval(publicarEstadoApi_, 10 * 60 * 1000); }
             }, err => {
@@ -1487,7 +1487,7 @@
         function logMove(o, from, to, mecanismo, extra) {
             if (!from || !to || from === to) return;
             if (from === 'impresion') try { descontarPapelOrden_(o); } catch (err) { console.error(err); }
-            agregarMove_({ ordId: o.id, titulo: o.titulo || o.baseTitulo || o.id, from, to, mecanismo, ts: Date.now(), ...(extra || {}) });
+            agregarMove_({ ordId: o.id, titulo: o.titulo || o.baseTitulo || o.id, from, to, mecanismo, ts: Date.now(), ...(o._isMuestra && o._ingreso ? { ingreso: o._ingreso } : {}), ...(extra || {}) });
         }
         // v9.94: cada movimiento / tiempo se guarda con su propia clave (push) — ninguna compu con copia vieja lo puede borrar.
         const limpiarUndef_ = o => JSON.parse(JSON.stringify(o));
@@ -2651,7 +2651,7 @@
                 orders = [...manual, ...newOrders.map(o => {
                     const local = _snap.find(x => x.id === o.id);
                     let result = o;
-                    if (!o._isMuestra && o.grupoId && sacadas[o.grupoId]) {
+                    if (o.grupoId && sacadas[o.grupoId] && (!o._isMuestra || !o._ingreso || sacadas[o.grupoId] > o._ingreso)) {
                         // v9.98: sacada con 🧹 — no vuelve aunque su fila siga (o reaparezca) en la hoja; se reintenta marcarla Lista una vez por sesión
                         result = { ...o, etapa: 'listo', _sacada: true };
                         if (etapaMap[o.id]) delete etapaMap[o.id];
@@ -3250,22 +3250,27 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         // v9.84 (Kevin: "organizar mejor la vista"): menú lateral por secciones.
         const VISTAS_PROPIAS = new Set(['preprensa', 'maquinas']); // viven en BOARD_VIEWS pero tienen su botón en el menú
         function sideTabs_() {
+            // v9.99: menú ordenado por lo que se usa — HOY (lo que hay que atender), PRODUCCIÓN, EQUIPO, ALMACÉN…
             if (!esJefe_()) return [
                 ['§', 'PRODUCCIÓN'],
-                ['kanban', '📋', 'Tablero'], ['preprensa', '🧩', 'Preprensa'], ['maquinas', '🔧', 'Máquinas'], ['salida', '📦', 'Salida del día'],
+                ['sigue', '📋', 'Qué sigue'], ['kanban', '🗂', 'Tablero'], ['preprensa', '🧩', 'Preprensa'], ['maquinas', '🔧', 'Máquinas'], ['salida', '📦', 'Salida del día'],
+                ['§', 'EQUIPO'],
+                ['ranking', '🏆', 'Ranking semanal'],
                 ['§', 'PANTALLA'],
                 ['tv', '📺', 'TV'],
             ];
+            const mTarde = muestrasActivas_().filter(o => { const x = semaforoMuestra_(o); return x && x.st !== 'ok'; }).length;
             return [
+                ['§', 'HOY'],
+                ['resumen', '🏠', 'Resumen'], ['sacar', '🧹', 'Por sacar / Atrasadas', porSacar_().length], ['muestras2d', '⏰', 'Muestras (2 días)', mTarde],
                 ['§', 'PRODUCCIÓN'],
-                ['kanban', '📋', 'Tablero'], ['preprensa', '🧩', 'Preprensa'], ['maquinas', '🔧', 'Máquinas'], ['salida', '📦', 'Salida del día'],
-                ['§', 'REPORTES'],
-                ['sacar', '🧹', 'Por sacar / Atrasadas', porSacar_().length],
-                ['resumen', '🏠', 'Resumen'], ['kpi', '📊', 'KPIs'], ['stats', '⏱', 'Tiempos'], ['personas', '👤', 'Personas y máquinas'],
-                ['§', 'ESCÁNERES'],
-                ['escaneres', '📟', 'Escáneres'], ['scan_log', '🔍', 'No encontrados', scanLog.length],
+                ['kanban', '🗂', 'Tablero'], ['sigue', '📋', 'Qué sigue'], ['preprensa', '🧩', 'Preprensa'], ['maquinas', '🔧', 'Máquinas'], ['salida', '📦', 'Salida del día'],
+                ['§', 'EQUIPO'],
+                ['ranking', '🏆', 'Ranking semanal'], ['stats', '⏱', 'Tiempos'], ['kpi', '📊', 'KPIs'], ['personas', '👤', 'Personas y máquinas'],
                 ['§', 'ALMACÉN'],
                 ['inventario', '🗃️', 'Inventario', alertasPapelActivas_().length + tonerBajos_().length],
+                ['§', 'ESCÁNERES'],
+                ['escaneres', '📟', 'Escáneres'], ['scan_log', '🔍', 'No encontrados', scanLog.length],
                 ['§', 'PANTALLA'],
                 ['tv', '📺', 'TV'],
             ];
@@ -3569,6 +3574,342 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
       </table></div>
     </div>`;
         }
+        // ══ v9.99 ═══════════════════════════════════════════════════════════════
+        // ── Muestras: deben salir a más tardar 2 días HÁBILES después de entrar ──
+        function sumarHabiles_(ts, n) {
+            const d = new Date(ts); d.setHours(0, 0, 0, 0);
+            let k = 0;
+            while (k < n) { d.setDate(d.getDate() + 1); if (d.getDay() !== 0 && d.getDay() !== 6) k++; }
+            return d; // fin del plazo = ese día
+        }
+        function habilesEntre_(a, b) { // días hábiles completos entre a y b (a<b)
+            const d = new Date(a); d.setHours(0, 0, 0, 0); const fin = new Date(b); fin.setHours(0, 0, 0, 0);
+            let n = 0; while (d < fin) { d.setDate(d.getDate() + 1); if (d.getDay() !== 0 && d.getDay() !== 6) n++; }
+            return n;
+        }
+        function limiteMuestra_(o) { return o && o._isMuestra && o._ingreso ? sumarHabiles_(o._ingreso, 2) : null; }
+        function semaforoMuestra_(o) {
+            const lim = limiteMuestra_(o); if (!lim) return null;
+            const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+            const st = lim < hoy ? 'tarde' : +lim === +hoy ? 'hoy' : 'ok';
+            return { lim, st, color: st === 'tarde' ? '#ef4444' : st === 'hoy' ? '#f59e0b' : '#4ade80', icono: st === 'tarde' ? '🔴' : st === 'hoy' ? '🟡' : '🟢',
+                txt: st === 'tarde' ? 'Muestra vencida (' + habilesEntre_(lim, Date.now()) + ' d háb.)' : st === 'hoy' ? 'Muestra: sale HOY' : 'Muestra: sale ' + lim.toLocaleDateString('es', { weekday: 'short', day: 'numeric' }) };
+        }
+        function muestraBadge_(o) {
+            const s = semaforoMuestra_(o); if (!s || o.etapa === 'empaque' || o.etapa === 'listo') return '';
+            return `<span class="badge" title="Las muestras salen a más tardar 2 días hábiles después de entrar" style="background:${s.color}22;color:${s.color};font-weight:800">${s.icono} ${e(s.txt)}</span>`;
+        }
+        function muestrasActivas_() {
+            return orders.filter(o => o && o._isMuestra && !o._merged && !o._prueba && !o._sacada && o.etapa && o.etapa !== 'listo' && o.etapa !== 'empaque');
+        }
+        // % de muestras que llegaron a Empaque/Listo en ≤2 días hábiles, por semana (logMove guarda el ingreso desde v9.99)
+        function kpiMuestras2d_() {
+            const vistos = {}, sem = {};
+            [...moveLog].reverse().forEach(m => {
+                if (!m || !m.ingreso || !/-M$/.test(m.ordId || '') || (m.to !== 'empaque' && m.to !== 'listo')) return;
+                const k = m.ordId + '|' + m.ingreso; if (vistos[k]) return; vistos[k] = 1;
+                const d = new Date(m.ts); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+                const s = ymdLocal(d); sem[s] = sem[s] || { n: 0, ok: 0 };
+                sem[s].n++; if (habilesEntre_(m.ingreso, m.ts) <= 2) sem[s].ok++;
+            });
+            return Object.entries(sem).sort().slice(-8).map(([s, v]) => ({ semana: s, ...v, pct: Math.round(100 * v.ok / v.n) }));
+        }
+        let _avisoMuestrasAbierto = false;
+        function revisarAvisoMuestras_() {
+            if (!esJefe_() || !orders.length || new Date().getHours() < 16) return;
+            const hoy = ymdLocal(new Date());
+            let visto = null; try { visto = localStorage.getItem('imp_aviso_muestras'); } catch { }
+            if (visto === hoy) return;
+            const man = sumarHabiles_(Date.now(), 1);
+            const urg = muestrasActivas_().filter(o => { const l = limiteMuestra_(o); return l && l <= man && !['acab_te'].includes(o.etapa); });
+            if (!urg.length) return;
+            try { localStorage.setItem('imp_aviso_muestras', hoy); } catch { }
+            _avisoMuestrasAbierto = true; render();
+        }
+        function avisoMuestrasModalHTML_() {
+            if (!_avisoMuestrasAbierto) return '';
+            const man = sumarHabiles_(Date.now(), 1);
+            const urg = muestrasActivas_().filter(o => { const l = limiteMuestra_(o); return l && l <= man; });
+            return `<div class="overlay" style="z-index:150" onclick="if(event.target===this){_avisoMuestrasAbierto=false;render()}">
+    <div class="modal" style="max-width:460px;text-align:center;border:3px solid #f59e0b" onclick="event.stopPropagation()">
+      <div style="font-size:46px">⏰</div>
+      <div style="font-size:19px;font-weight:900;color:#fbbf24;margin-top:6px">${urg.length} muestra${urg.length === 1 ? '' : 's'} vence${urg.length === 1 ? '' : 'n'} hoy o mañana</div>
+      <div style="font-size:13px;color:#94a3b8;margin-top:4px">Meta: toda muestra sale en 2 días hábiles</div>
+      <button class="btn btn-p" onclick="_avisoMuestrasAbierto=false;setV('muestras2d')" style="margin-top:16px;width:100%;padding:12px;font-size:15px">Ver cuáles</button>
+      <button class="btn btn-g" onclick="_avisoMuestrasAbierto=false;render()" style="margin-top:8px;width:100%">Después</button>
+    </div></div>`;
+        }
+        function muestras2dHTML_() {
+            const ms = muestrasActivas_().map(o => ({ o, s: semaforoMuestra_(o), um: null }));
+            const um = ultMovs_();
+            ms.forEach(x => x.um = um[x.o.id]);
+            ms.sort((a, b) => ((a.s ? +a.s.lim : 9e15) - (b.s ? +b.s.lim : 9e15)));
+            const n = st => ms.filter(x => x.s && x.s.st === st).length;
+            const k = kpiMuestras2d_();
+            const viejas = ms.filter(x => x.s && x.s.st === 'tarde' && habilesEntre_(x.s.lim, Date.now()) >= 6 && (!x.um || Date.now() - x.um.ts > 5 * 864e5));
+            return `<div style="padding:14px;max-width:1100px">
+      <div style="font-size:18px;font-weight:800;color:#f1f5f9">⏰ Muestras — meta 2 días hábiles</div>
+      <div style="font-size:12px;color:#64748b;margin-bottom:12px">Cada muestra tiene que salir a más tardar 2 días hábiles después de su fecha de ingreso. Las vencidas salen primero en "Qué sigue" de cada estación.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+        ${[['tarde', '🔴 Vencidas', '#ef4444'], ['hoy', '🟡 Salen hoy', '#f59e0b'], ['ok', '🟢 A tiempo', '#4ade80']].map(([st, l, c]) => `<div style="background:#1e293b;border-radius:10px;padding:10px 16px;min-width:120px"><div style="font-size:24px;font-weight:900;color:${c}">${n(st)}</div><div style="font-size:12px;color:#94a3b8">${l}</div></div>`).join('')}
+        <div style="background:#1e293b;border-radius:10px;padding:10px 16px;min-width:200px;flex:1"><div style="font-size:12px;color:#94a3b8;margin-bottom:4px">% que salió en 2 días (por semana)</div>
+          ${k.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap">${k.map(w => `<div style="text-align:center"><div style="font-size:16px;font-weight:900;color:${w.pct >= 90 ? '#4ade80' : w.pct >= 60 ? '#f59e0b' : '#ef4444'}">${w.pct}%</div><div style="font-size:10px;color:#64748b">${e(w.semana.slice(5))} · ${w.n}</div></div>`).join('')}</div>` : '<div style="font-size:12px;color:#64748b">Se empieza a medir desde hoy (v9.99).</div>'}
+        </div>
+      </div>
+      ${viejas.length ? `<div style="background:#2a1a05;border:1px solid #b45309;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:12.5px;color:#fde68a">
+        🧹 <b>${viejas.length}</b> muestras vencidas hace más de 6 días hábiles y sin moverse en 5 días — casi seguro ya salieron y nadie las escaneó.
+        <button class="btn btn-sm" onclick="sacarMuestrasViejas_()" style="margin-left:8px;background:#14532d;color:#bbf7d0;border:1px solid #166534">🧹 Sacarlas todas (${viejas.length})</button></div>` : ''}
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px;color:#e2e8f0;min-width:640px">
+        <tr style="color:#64748b;text-align:left"><th style="padding:6px">Muestra</th><th>Nombre</th><th>Dónde está</th><th>Entró</th><th>Debe salir</th><th>Último movimiento</th><th></th></tr>
+        ${ms.map(x => `<tr style="border-top:1px solid #1e293b">
+          <td style="padding:6px;font-weight:800;color:${x.s ? x.s.color : '#94a3b8'}">${x.s ? x.s.icono : '⚪'} ${e(x.o.id.replace(/-M$/, ''))}</td>
+          <td>${e(x.o.baseTitulo || x.o.titulo || '')}</td>
+          <td>${e(etqEt_(x.o.etapa))}</td>
+          <td style="color:#94a3b8">${x.o._ingreso ? fCorta_(x.o._ingreso) : '—'}</td>
+          <td style="font-weight:800;color:${x.s ? x.s.color : '#94a3b8'}">${x.s ? e(x.s.lim.toLocaleDateString('es', { weekday: 'short', day: 'numeric', month: 'short' })) : '—'}</td>
+          <td style="color:#94a3b8">${x.um ? fCorta_(x.um.ts) + ' · ' + e(etqEt_(x.um.to)) + (x.um.persona ? ' · ' + e(x.um.persona) : '') : 'nunca escaneada'}</td>
+          <td><button class="btn btn-sm" title="Ya salió: marcarla Lista" onclick="sacarMuestra_('${e(x.o.id)}')">🧹</button></td></tr>`).join('')}
+      </table></div></div>`;
+        }
+        function sacarOrdenLista_(o, mecanismo) {
+            const idx = orders.findIndex(x => x.id === o.id); if (idx < 0) return;
+            const from = orders[idx].etapa;
+            orders[idx] = { ...orders[idx], etapa: 'listo', _sacada: true };
+            logMove(orders[idx], from, 'listo', mecanismo);
+            delete etapaMap[o.id]; clearOrderTimers(o.id); pushHistorial(orders[idx]);
+            callScript(orders[idx], 'listo', from);
+            if (o.grupoId) { sacadas[o.grupoId] = Date.now(); _ref.child('sacadas/' + String(o.grupoId).replace(/[.#$\[\]\/]/g, '_')).set(Date.now()).catch(() => { }); }
+        }
+        function sacarMuestra_(id) {
+            if (!soloJefe_('Sacar muestras')) return;
+            const o = orders.find(x => x.id === id); if (!o) return;
+            if (!confirm('¿La muestra ' + id.replace(/-M$/, '') + ' (' + (o.baseTitulo || '') + ') ya salió? Se marca Lista en la app y en la hoja.')) return;
+            sacarOrdenLista_(o, 'sacar-muestra'); saveS(); render();
+        }
+        function sacarMuestrasViejas_() {
+            if (!soloJefe_('Sacar muestras')) return;
+            const um = ultMovs_();
+            const v = muestrasActivas_().filter(o => { const s = semaforoMuestra_(o), m = um[o.id]; return s && s.st === 'tarde' && habilesEntre_(s.lim, Date.now()) >= 6 && (!m || Date.now() - m.ts > 5 * 864e5); });
+            if (!v.length || !confirm('¿Sacar ' + v.length + ' muestras vencidas hace más de 6 días hábiles y sin moverse en 5 días?\n\nSe marcan Listas en la app y en la hoja.')) return;
+            v.forEach(o => sacarOrdenLista_(o, 'sacar-muestra-vieja'));
+            saveS(); render(); showToast('🧹 ' + v.length + ' muestras sacadas', 4000);
+        }
+
+        // ── 📋 Qué sigue (por estación) — para todas las compus ──
+        const ESTACIONES_ = () => [{ id: 'impresion', label: '🖨️ Impresión' }, ...ACAB_STEPS.map(s => ({ id: s.id, label: s.label })), { id: 'empaque', label: '📦 Empaque' }];
+        let _sigueEt = null; try { _sigueEt = localStorage.getItem('imp_sigue_et'); } catch { }
+        function setSigueEt_(v) { _sigueEt = v; try { localStorage.setItem('imp_sigue_et', v); } catch { } render(); }
+        function flujoDe_(o) { return ['impresion', ...getAcabFlow(o), 'empaque', 'listo']; }
+        function prioSigue_(o) { // menor = primero: muestras vencidas, urgentes, fecha
+            const s = semaforoMuestra_(o);
+            const f = (s ? +s.lim : (o.fechaLimite ? +new Date(o.fechaLimite + 'T12:00:00') : 9e15));
+            return (s && s.st !== 'ok' ? 0 : o.urgente ? 1 : 2) * 1e16 + f;
+        }
+        function sigueHTML_() {
+            let et = _sigueEt;
+            if (!et && _maquinaActual && typeof etapasDeMaq_ === 'function') et = (etapasDeMaq_(_maquinaActual) || [])[0];
+            if (!et) et = 'acab_pl';
+            const act = orders.filter(o => o && !o._merged && !o._prueba && !o._sacada && o.etapa && o.etapa !== 'listo');
+            const aqui = act.filter(o => o.etapa === et).sort((a, b) => prioSigue_(a) - prioSigue_(b));
+            const vienen = act.filter(o => { const f = flujoDe_(o), i = f.indexOf(o.etapa); return i >= 0 && f[i + 1] === et; }).sort((a, b) => prioSigue_(a) - prioSigue_(b));
+            const fila = (o, n) => {
+                const s = semaforoMuestra_(o), od = isOD(fechaCompromiso_(o));
+                const tk = Object.keys(_scanTimers).find(k => esTimerDe_(k, o.id));
+                const tm = tk ? _scanTimers[tk] : null;
+                return `<div onclick="openOrd('${e(o.id)}')" style="display:flex;gap:12px;align-items:center;background:#1e293b;border-left:5px solid ${s ? s.color : o.urgente ? '#ef4444' : od ? '#f97316' : '#334155'};border-radius:10px;padding:10px 12px;margin-bottom:7px;cursor:pointer">
+          <div style="font-size:22px;font-weight:900;color:#475569;width:30px;text-align:center">${n}</div>
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span style="font-size:17px;font-weight:900;color:#fbbf24">${e(o.id)}</span>
+              ${o._isMuestra ? muestraBadge_(o) : ''}${o.urgente ? '<span class="badge" style="background:#ef444433;color:#ef4444">⚡ URGENTE</span>' : ''}
+              ${tm ? `<span class="badge" style="background:${tm.paused ? '#f59e0b22' : '#ef444422'};color:${tm.paused ? '#f59e0b' : '#ef4444'}">${tm.paused ? '⏸ pausada' : '⏱ trabajando'}${tm.persona ? ' · ' + e(tm.persona) : ''}</span>` : ''}</div>
+            <div style="font-size:15px;font-weight:700;color:#f1f5f9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${e(o.baseTitulo || o.titulo || '')}</div>
+            <div style="font-size:12.5px;color:#94a3b8">📦 ${e(o.cantidad)} pzas · ${e(encOf(o.tipoEncuadernacion).icon || '')} ${o.fechaLimite ? '📅 entrega ' + fDate(o.fechaLimite) : ''}${o.etapa !== et ? ' · ahora en ' + e(etqEt_(o.etapa)) : ''}</div>
+          </div></div>`;
+            };
+            return `<div style="padding:14px;max-width:900px">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+        <div style="font-size:20px;font-weight:900;color:#f1f5f9">📋 Qué sigue en</div>
+        <select class="inp" style="font-size:16px;font-weight:800;max-width:280px" onchange="setSigueEt_(this.value)">${ESTACIONES_().map(s => `<option value="${s.id}"${s.id === et ? ' selected' : ''}>${e(s.label)}</option>`).join('')}</select>
+      </div>
+      <div style="font-size:12.5px;color:#64748b;margin-bottom:12px">Hazlas en este orden: primero muestras que vencen, luego urgentes, luego por fecha de entrega. Escanea la <b>I</b> al empezar y la <b>P</b> al terminar.</div>
+      <div style="font-size:14px;font-weight:800;color:#4ade80;margin:4px 0 8px">AQUÍ AHORA (${aqui.length})</div>
+      ${aqui.length ? aqui.map((o, i) => fila(o, i + 1)).join('') : '<div style="color:#64748b;font-size:13px;margin-bottom:10px">Nada en esta estación ahorita.</div>'}
+      <div style="font-size:14px;font-weight:800;color:#60a5fa;margin:16px 0 8px">VIENEN DESPUÉS (${vienen.length})</div>
+      ${vienen.length ? vienen.slice(0, 30).map((o, i) => fila(o, '·')).join('') : '<div style="color:#64748b;font-size:13px">Nada en camino.</div>'}
+    </div>`;
+        }
+
+        // ── 🏆 Ranking semanal + ⏳ dónde esperan las órdenes ──
+        let _rankSem = 0; // 0 = esta semana, 1 = la pasada
+        function inicioSemana_(atras) { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7) - 7 * (atras || 0)); return d; }
+        function rankingData_(atras) {
+            const ini = +inicioSemana_(atras), fin = ini + 7 * 864e5, g = {};
+            statsHistory.forEach(r => {
+                if (!r || !r.ts || r.ts < ini || r.ts >= fin || !r.persona || !(r.mins >= 1) || r.mins > 480) return;
+                const paso = r.label === 'impresion' ? 'Impresión' : (r.label || r.etapa || '?');
+                const k = paso + '|' + r.persona;
+                const x = g[k] = g[k] || { paso, persona: r.persona, n: 0, mins: 0, pzas: 0, hojas: 0, maq: {} };
+                x.n++; x.mins += r.mins; x.pzas += +r.cantidad || 0; x.hojas += +r.hojas || 0;
+                if (r.maquinaFisica) x.maq[r.maquinaFisica] = (x.maq[r.maquinaFisica] || 0) + 1;
+            });
+            const pasos = {};
+            Object.values(g).forEach(x => {
+                const imp = x.paso === 'Impresión';
+                x.porHora = 60 * (imp ? x.hojas : x.pzas) / x.mins; x.unidad = imp ? 'hojas/h' : 'pzas/h';
+                x.maqTop = Object.entries(x.maq).sort((a, b) => b[1] - a[1]).map(a => a[0])[0] || '';
+                (pasos[x.paso] = pasos[x.paso] || []).push(x);
+            });
+            Object.values(pasos).forEach(l => l.sort((a, b) => (b.n >= 2) - (a.n >= 2) || b.porHora - a.porHora));
+            return pasos;
+        }
+        function esperasData_(dias) {
+            const desde = Date.now() - (dias || 30) * 864e5, porOrd = {}, stOrd = {}, W = {};
+            moveLog.forEach(m => { if (m && m.ordId && m.ts > desde - 20 * 864e5) (porOrd[m.ordId] = porOrd[m.ordId] || []).push(m); });
+            statsHistory.forEach(r => { if (r && r.ordId && r.ts) (stOrd[r.ordId] = stOrd[r.ordId] || []).push(r); });
+            statsHistory.forEach(r => {
+                if (!r || !r.ts || r.ts < desde || !r.etapa || r.mins == null) return;
+                const ini = r.ts - r.mins * 60000;
+                const c = (porOrd[r.ordId] || []).filter(m => m.to === r.etapa && m.ts <= ini + 60000 && m.mecanismo !== 'escaneo-inicio').sort((a, b) => b.ts - a.ts)[0];
+                let lleg = c ? c.ts : null;
+                if (lleg == null) { const p = (stOrd[r.ordId] || []).filter(x => x !== r && x.ts < ini).sort((a, b) => b.ts - a.ts)[0]; lleg = p ? p.ts : null; }
+                if (lleg == null) return;
+                const h = (ini - lleg) / 3.6e6;
+                if (h < 0 || h > 480) return;
+                const paso = r.label === 'impresion' ? 'Impresión' : (r.label || r.etapa);
+                (W[paso] = W[paso] || []).push(h);
+            });
+            return Object.entries(W).filter(([, v]) => v.length >= 5).map(([paso, v]) => {
+                v.sort((a, b) => a - b);
+                return { paso, n: v.length, med: v[Math.floor((v.length - 1) / 2)], p75: v[Math.floor(0.75 * (v.length - 1))] };
+            }).sort((a, b) => b.med - a.med);
+        }
+        const hStr_ = h => h < 1 ? Math.round(h * 60) + ' min' : h < 48 ? h.toFixed(1) + ' h' : (h / 24).toFixed(1) + ' días';
+        function rankingHTML_(tv) {
+            const pasos = rankingData_(_rankSem);
+            const orden = ['Hotmelt', 'Plastificado', 'Corte Inicial', 'Corte Final', 'Termo', 'Impresión'];
+            const lista = Object.keys(pasos).sort((a, b) => ((orden.indexOf(a) + 1) || 99) - ((orden.indexOf(b) + 1) || 99));
+            const med = i => ['🥇', '🥈', '🥉'][i] || (i + 1) + '.';
+            const ini = inicioSemana_(_rankSem);
+            const esp = !tv && esJefe_() ? esperasData_(30) : [];
+            return `<div style="padding:14px;max-width:1200px">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px">
+        <div style="font-size:${tv ? 26 : 20}px;font-weight:900;color:#f1f5f9">🏆 Ranking de la semana</div>
+        <div style="background:#0f172a;border-radius:9px;padding:3px;display:flex;gap:2px">
+          ${[[0, 'Esta semana'], [1, 'Semana pasada']].map(([v, l]) => `<button onclick="_rankSem=${v};render()" style="padding:5px 11px;border-radius:7px;border:none;cursor:pointer;font-size:12px;font-weight:700;background:${_rankSem === v ? '#3b82f6' : 'transparent'};color:${_rankSem === v ? '#fff' : '#94a3b8'}">${l}</button>`).join('')}
+        </div>
+      </div>
+      <div style="font-size:12px;color:#64748b;margin-bottom:12px">Desde el lunes ${ini.toLocaleDateString('es', { day: 'numeric', month: 'short' })}. Piezas por hora de trabajo medido (I → P). Solo cuenta lo que se escanea con I y P: ¡escanea siempre las dos!</div>
+      ${lista.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(${tv ? 340 : 300}px,1fr));gap:10px">
+      ${lista.map(p => `<div style="background:#1e293b;border-radius:12px;padding:12px">
+        <div style="font-size:${tv ? 18 : 15}px;font-weight:900;color:#f1f5f9;margin-bottom:8px">${e(p)}</div>
+        ${pasos[p].slice(0, 6).map((x, i) => `<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-top:${i ? '1px solid #0f172a' : 'none'};opacity:${x.n >= 2 ? 1 : .55}">
+          <div style="font-size:${tv ? 22 : 18}px;width:32px;text-align:center">${x.n >= 2 ? med(i) : '·'}</div>
+          <div style="flex:1;min-width:0"><div style="font-size:${tv ? 17 : 14}px;font-weight:800;color:#e2e8f0">${e(x.persona)}</div>
+            <div style="font-size:11px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${x.n} trabajos · ${fmtN_(x.paso === 'Impresión' ? x.hojas : x.pzas)} ${x.paso === 'Impresión' ? 'hojas' : 'pzas'} · ${(x.mins / 60).toFixed(1)} h${x.maqTop ? ' · ' + e(x.maqTop) : ''}</div></div>
+          <div style="text-align:right"><div style="font-size:${tv ? 20 : 16}px;font-weight:900;color:${i === 0 && x.n >= 2 ? '#fbbf24' : '#cbd5e1'}">${fmtN_(x.porHora)}</div><div style="font-size:10px;color:#64748b">${x.unidad}</div></div>
+        </div>`).join('')}
+      </div>`).join('')}</div>` : '<div style="color:#64748b;font-size:13px">Todavía no hay tiempos medidos esta semana.</div>'}
+      ${esp.length ? `<div style="font-size:16px;font-weight:800;color:#f1f5f9;margin:22px 0 2px">⏳ Dónde esperan más las órdenes antes de empezar (últimos 30 días)</div>
+      <div style="font-size:12px;color:#64748b;margin-bottom:8px">Tiempo desde que la orden llega a ese paso hasta que alguien escanea la I. Aquí se pierde más tiempo que trabajando.</div>
+      <div style="background:#1e293b;border-radius:12px;padding:10px 12px">
+        ${esp.map(x => { const w = Math.min(100, x.med / Math.max(...esp.map(y => y.med), 1) * 100); return `<div style="display:flex;align-items:center;gap:10px;padding:5px 0;font-size:12.5px;color:#e2e8f0">
+          <div style="width:130px;font-weight:700">${e(x.paso)}</div>
+          <div style="flex:1;background:#0f172a;border-radius:6px;height:14px;overflow:hidden"><div style="width:${w}%;height:100%;background:${x.med >= 8 ? '#ef4444' : x.med >= 3 ? '#f59e0b' : '#4ade80'}"></div></div>
+          <div style="width:220px;text-align:right;color:#94a3b8">normal <b style="color:#f1f5f9">${hStr_(x.med)}</b> · 1 de cada 4 más de <b style="color:#fca5a5">${hStr_(x.p75)}</b></div></div>`; }).join('')}
+      </div>` : ''}
+    </div>`;
+        }
+
+        // ── 🗃️ Papel: código corto por papel para el escáner (PAP01+ = llegó 1 paquete, PAP01- = se usó 1 paquete) ──
+        function codPapel_(key) { const p = (inventario.papel || {})[key]; return p && p.cod ? p.cod : null; }
+        function asignarCodigosPapel_() {
+            const inv = inventario.papel || {}, usados = new Set(Object.values(inv).map(p => p && p.cod).filter(Boolean));
+            let n = 1; const sig = () => { while (usados.has('PAP' + String(n).padStart(2, '0'))) n++; const c = 'PAP' + String(n).padStart(2, '0'); usados.add(c); return c; };
+            Object.entries(inv).forEach(([k, p]) => { if (p && !p.cod) { const c = sig(); inv[k] = { ...p, cod: c }; _ref.child('inventario/papel/' + k + '/cod').set(c).catch(() => { }); } });
+        }
+        function paquetePapel_(key) { const p = (inventario.papel || {})[key]; return (p && +p.paq) || 500; }
+        function escaneoPapel_(cod, signo, silent) {
+            const ent = Object.entries(inventario.papel || {}).find(([, p]) => p && p.cod === cod);
+            if (!ent) { if (!silent) { showToast('❓ Código de papel ' + cod + ' no existe — revisa 🗃️ Inventario', 6000); showScanFlash(cod, '❓ Papel desconocido', '#ef4444'); } return false; }
+            const [key, p] = ent, paq = paquetePapel_(key), delta = signo === '+' ? paq : -paq;
+            ajustarPapel_(key, p.nombre, delta, signo === '+' ? 'escáner: llegó paquete' : 'escáner: se usó paquete');
+            if (!silent) { showToast((signo === '+' ? '➕ Llegó' : '➖ Se usó') + ' 1 paquete (' + fmtN_(paq) + ' hojas) de ' + p.nombre, 5000); showScanFlash(p.nombre, (signo === '+' ? '➕ ' : '➖ ') + fmtN_(paq) + ' hojas', signo === '+' ? '#4ade80' : '#f59e0b'); }
+            return true;
+        }
+        function quePedirData_() {
+            const papel = papelesInfo_().filter(p => p.necesita > 0 || p.contado).map(p => {
+                const pedir = p.contado ? Math.max(0, p.necesita + p.min - p.stock) : null;
+                return { ...p, pedir, paqs: pedir ? Math.ceil(pedir / paquetePapel_(p.key)) : 0 };
+            });
+            const toner = Object.keys(TONER_LABELS).map(k => { const st = +(cfg.tonerStock || {})[k] || 0, mn = +(cfg.tonerMin || {})[k] || 0; return { k, label: TONER_LABELS[k], st, mn, pedir: st <= mn ? Math.max(1, mn * 2 - st) : 0 }; });
+            return { papel, toner };
+        }
+        function quePedirHTML_() {
+            if (esJefe_()) asignarCodigosPapel_();
+            const { papel, toner } = quePedirData_();
+            const pp = papel.filter(p => p.pedir > 0), sinContar = papel.filter(p => !p.contado && p.necesita > 0), tp = toner.filter(t => t.pedir > 0);
+            return `<div style="background:#0b1a2e;border:1px solid #1d4ed8;border-radius:12px;padding:12px;margin-bottom:14px">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px"><div style="font-size:15px;font-weight:900;color:#93c5fd;flex:1">🛒 Qué hay que pedir</div>
+          <button class="btn btn-sm" onclick="imprimirCodigosInv_()">🖨 Hoja de códigos para el escáner</button></div>
+        <div style="font-size:12px;color:#64748b;margin-bottom:8px">Papel = lo que piden las órdenes que faltan por imprimir + el mínimo − lo que hay. Tóner = lo que está en su mínimo o abajo.</div>
+        ${pp.length ? pp.map(p => `<div style="font-size:13px;color:#e2e8f0;padding:4px 0;border-top:1px solid #12233d">📄 <b>${e(p.nombre)}</b>: pedir <b style="color:#fbbf24">${fmtN_(p.pedir)} hojas</b> (${p.paqs} paq.) · hay ${fmtN_(p.stock)}, se van a usar ${fmtN_(p.necesita)} en ${p.ords.length} orden${p.ords.length === 1 ? '' : 'es'}</div>`).join('') : ''}
+        ${tp.length ? tp.map(t => `<div style="font-size:13px;color:#e2e8f0;padding:4px 0;border-top:1px solid #12233d">🖨️ <b>Tóner ${e(t.label)}</b>: pedir <b style="color:#fbbf24">${t.pedir}</b> · hay ${t.st}, mínimo ${t.mn}</div>`).join('') : ''}
+        ${!pp.length && !tp.length ? '<div style="font-size:13px;color:#4ade80">✅ Con lo que está contado, no falta nada.</div>' : ''}
+        ${sinContar.length ? `<div style="font-size:12px;color:#fbbf24;margin-top:8px">⚠️ ${sinContar.length} papeles se van a usar y NO están contados (no sé cuánto hay): ${sinContar.slice(0, 6).map(p => e(p.nombre) + ' (' + fmtN_(p.necesita) + ' hojas)').join(', ')}${sinContar.length > 6 ? '…' : ''}. Cuéntalos abajo para que la app te diga cuánto pedir.</div>` : ''}
+      </div>`;
+        }
+        function imprimirCodigosInv_() {
+            asignarCodigosPapel_();
+            const pap = Object.entries(inventario.papel || {}).filter(([, p]) => p && p.cod).sort((a, b) => a[1].cod.localeCompare(b[1].cod));
+            const ton = Object.keys(TONER_SCAN_CODES).filter(c => /\+$/.test(c)).map(c => ({ c, k: TONER_SCAN_CODES[c].key }));
+            const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+            const bloque = (titulo, sub, mas, menos) => `<div class="b"><div class="t">${esc(titulo)}</div><div class="s">${esc(sub)}</div><div class="r"><div><svg class="bc" data-v="${esc(mas)}"></svg><div class="l">➕ LLEGÓ</div></div><div><svg class="bc" data-v="${esc(menos)}"></svg><div class="l">➖ SE USÓ</div></div></div></div>`;
+            const html = `<!doctype html><html><head><meta charset="utf-8"><title>Códigos papel y tóner</title>
+<style>body{font-family:Arial,sans-serif;margin:16px;color:#000}h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:18px 0 6px;border-bottom:2px solid #000}.i{font-size:12px;margin-bottom:8px}.g{display:grid;grid-template-columns:1fr 1fr;gap:10px}.b{border:1px solid #999;border-radius:6px;padding:8px;break-inside:avoid}.t{font-weight:bold;font-size:14px}.s{font-size:11px;color:#444;margin-bottom:4px}.r{display:flex;gap:8px;justify-content:space-around;text-align:center}.l{font-size:12px;font-weight:bold}svg{max-width:100%}@media print{button{display:none}}</style></head><body>
+<button onclick="print()" style="float:right;padding:8px 14px;font-size:14px">🖨 Imprimir</button>
+<h1>Inventario — códigos para el escáner</h1><div class="i">Cuando llega papel o tóner escanea <b>➕ LLEGÓ</b> (una vez por paquete / por cartucho). Cuando abres uno para usarlo escanea <b>➖ SE USÓ</b>. La app lleva la cuenta en 🗃️ Inventario.</div>
+<h2>📄 Papel (1 escaneo = 1 paquete)</h2><div class="g">${pap.length ? pap.map(([k, p]) => bloque(p.nombre, p.cod + ' · paquete de ' + ((+p.paq) || 500) + ' hojas', p.cod + '+', p.cod + '-')).join('') : '<div>Todavía no hay papeles en el inventario. Agrégalos en 🗃️ Inventario.</div>'}</div>
+<h2>🖨️ Tóner (1 escaneo = 1 cartucho)</h2><div class="g">${ton.map(t => bloque('Tóner ' + (TONER_LABELS[t.k] || t.k), t.c.slice(0, -1), t.c, t.c.slice(0, -1) + '-')).join('')}</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js"><\/script>
+<script>document.querySelectorAll('svg.bc').forEach(s=>{try{JsBarcode(s,s.dataset.v,{format:'CODE128',height:48,width:1.8,fontSize:13,margin:4})}catch(e){s.outerHTML='<b>'+s.dataset.v+'</b>'}});<\/script></body></html>`;
+            const w = window.open('', '_blank');
+            if (!w) { showToast('El navegador bloqueó la ventana — permite ventanas emergentes', 6000); return; }
+            w.document.open(); w.document.write(html); w.document.close();
+        }
+        function paqPapel_(key, nombre, v) {
+            if (!esJefe_()) return;
+            const n = Math.max(1, Math.round(+v || 500));
+            inventario.papel = { ...(inventario.papel || {}), [key]: { ...((inventario.papel || {})[key] || { nombre, stock: 0, min: 0 }), paq: n } };
+            _ref.child('inventario/papel/' + key + '/paq').set(n).catch(() => { });
+        }
+        // Agregar al inventario todos los papeles que piden las órdenes y todavía no están (para poder contarlos)
+        function registrarPapelesOrdenes_() {
+            if (!soloJefe_('Cambiar el inventario')) return;
+            let n = 0;
+            papelesInfo_().filter(p => !p.contado).forEach(p => {
+                const val = { nombre: p.nombre, stock: 0, min: 0, ts: Date.now() };
+                inventario.papel = { ...(inventario.papel || {}), [p.key]: val };
+                _ref.child('inventario/papel/' + p.key).set(val).catch(() => { }); n++;
+            });
+            asignarCodigosPapel_();
+            render(); showToast('➕ ' + n + ' papeles agregados — ahora cuéntalos', 4000);
+        }
+        // ── ⏱ v9.99: al empezar un paso (I), cerrar y guardar el tiempo del paso ANTERIOR que alguien dejó abierto
+        // (olvidó la P). Tope 4 h para no contar la espera como trabajo; queda marcado autoCerrado.
+        function cerrarTimersPrevios_(o, nuevaKey, etapaNueva, silent) {
+            const idx = orders.findIndex(x => x.id === o.id); if (idx < 0) return 0;
+            let n = 0;
+            Object.keys(_scanTimers).filter(k => k !== nuevaKey && k.startsWith(o.id + '_')).forEach(k => {
+                const tm = _scanTimers[k]; if (!tm || typeof tm !== 'object') return;
+                const pre = k.slice(o.id.length + 1).split('~')[0];
+                const p = SCAN_PROC.find(x => x.pre === pre); if (!p || p.etapa === etapaNueva) return;
+                const total = tm.paused ? (tm.acc || 0) : (tm.acc || 0) + (Date.now() - (tm.start || Date.now()));
+                registrarTiempo_(idx, { ...tm, paused: true, acc: Math.min(total, 240 * 60000) }, p.etapa, p.label, { autoCerrado: true });
+                setTimer_(k, null); n++;
+                if (!silent) showToast('⏱ Se guardó el tiempo de ' + p.label + (tm.persona ? ' de ' + tm.persona : '') + ' (no escaneó la P)', 5000);
+            });
+            return n;
+        }
         function inventarioHTML_() {
             const al = alertasPapelActivas_(), ps = papelesInfo_(), lim = limiteTabsPapel_();
             const fh = t => t ? new Date(t).toLocaleString('es', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
@@ -3584,16 +3925,18 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
           <div style="flex:1">${alTxt(a)} <span style="color:#64748b;font-size:11px">· ${fh(a.ts)}</span></div>
           <button class="btn btn-sm" onclick="marcarAlertaPapel_('${e(a.k)}')" style="white-space:nowrap">✓ Ya se pidió</button></div>`).join('')}
       </div>` : ''}
+      ${quePedirHTML_()}
       <div style="background:#1e293b;border-radius:12px;padding:12px;margin-bottom:14px">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
           <div style="font-size:14px;font-weight:800;color:#f1f5f9;flex:1">📄 Papel</div>
+          ${ps.some(p => !p.contado) ? `<button class="btn btn-sm" onclick="registrarPapelesOrdenes_()" title="Agrega al inventario los papeles que piden las órdenes, para poder contarlos">➕ Agregar los que piden las órdenes</button>` : ''}
           <label style="font-size:12px;color:#94a3b8">Avisar si una orden pide más de <input class="inp" type="number" min="1" value="${lim}" onchange="cfg.alertaTabsPapel=+this.value||1000;saveBoard();render()" style="width:90px;display:inline-block;margin:0 4px"> hojas</label>
           <button class="btn btn-sm" onclick="nuevoPapel_()">+ Papel</button>
         </div>
         <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px">
           <tr style="color:#64748b;font-size:11px;background:#0f172a"><td style="padding:7px 8px">Papel</td><td style="padding:7px 8px;text-align:right">Hay</td><td style="padding:7px 8px;text-align:right">Piden (en impresión)</td><td style="padding:7px 8px;text-align:right">Quedarían</td><td style="padding:7px 8px">Mínimo</td><td style="padding:7px 8px">Llegó papel</td><td style="padding:7px 8px">Conteo físico</td><td></td></tr>
           ${ps.length ? ps.map(p => `<tr style="border-top:1px solid #0f172a;background:${p.falta ? '#2d0a0a' : 'transparent'}">
-            <td style="padding:7px 8px;color:#e2e8f0;font-weight:700">${e(p.nombre)}${p.ords.length ? `<div style="font-size:10.5px;color:#64748b;font-weight:400">${p.ords.length} orden${p.ords.length === 1 ? '' : 'es'}: ${p.ords.slice(0, 4).map(o => e(o.id) + ' (' + fmtN_(o.tabloidesSrc) + ')').join(', ')}${p.ords.length > 4 ? '…' : ''}</div>` : ''}</td>
+            <td style="padding:7px 8px;color:#e2e8f0;font-weight:700">${e(p.nombre)}${p.contado ? `<div style="font-size:10.5px;color:#64748b;font-weight:400">🏷 ${e(codPapel_(p.key) || 'sin código')} · paquete <input class="inp" type="number" min="1" value="${paquetePapel_(p.key)}" onchange="paqPapel_('${p.key}','${e(p.nombre).replace(/'/g, '')}',this.value)" style="width:64px;margin:0;display:inline-block;padding:2px 4px;font-size:11px"> hojas</div>` : ''}${p.ords.length ? `<div style="font-size:10.5px;color:#64748b;font-weight:400">${p.ords.length} orden${p.ords.length === 1 ? '' : 'es'}: ${p.ords.slice(0, 4).map(o => e(o.id) + ' (' + fmtN_(o.tabloidesSrc) + ')').join(', ')}${p.ords.length > 4 ? '…' : ''}</div>` : ''}</td>
             <td style="padding:7px 8px;text-align:right;color:${p.contado ? '#e2e8f0' : '#64748b'}">${p.contado ? fmtN_(p.stock) : 'sin conteo'}</td>
             <td style="padding:7px 8px;text-align:right;color:#fbbf24">${p.necesita ? fmtN_(p.necesita) : '—'}</td>
             <td style="padding:7px 8px;text-align:right;font-weight:800;color:${!p.contado ? '#64748b' : p.falta ? '#f87171' : '#4ade80'}">${p.contado ? fmtN_(p.quedan) + (p.falta ? ' ⚠️' : '') : '—'}</td>
@@ -3686,10 +4029,10 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
       <div class="main-col">
         <div style="background:#1e293b;padding:10px 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-bottom:1px solid #334155;position:sticky;top:0;z-index:30">${hdrHTML()}</div>
         ${avisoMaquinasHTML()}
-        <div id="mc">${V === 'resumen' ? resumenDiaHTML() : V === 'kpi' ? kpiHTML() : V === 'stats' ? statsHTML() : V === 'personas' ? personasHTML() : V === 'scan_log' ? scanLogHTML() : V === 'salida' ? salidaHTML() : V === 'escaneres' ? escaneresPaginaHTML() : V === 'inventario' ? inventarioHTML_() : V === 'sacar' ? porSacarHTML_() : VISTAS_PROPIAS.has(V) ? BOARD_VIEWS[V]() : tableroConFiltroHTML()}</div>
+        <div id="mc">${V === 'resumen' ? resumenDiaHTML() : V === 'kpi' ? kpiHTML() : V === 'stats' ? statsHTML() : V === 'personas' ? personasHTML() : V === 'scan_log' ? scanLogHTML() : V === 'salida' ? salidaHTML() : V === 'escaneres' ? escaneresPaginaHTML() : V === 'inventario' ? inventarioHTML_() : V === 'sacar' ? porSacarHTML_() : V === 'muestras2d' ? muestras2dHTML_() : V === 'sigue' ? sigueHTML_() : V === 'ranking' ? rankingHTML_(false) : VISTAS_PROPIAS.has(V) ? BOARD_VIEWS[V]() : tableroConFiltroHTML()}</div>
       </div>
     </div>
-    ${modalId !== undefined ? modalHTML() : ''}${showCfg ? cfgHTML() : ''}${showSync ? syncHTML() : ''}${showAccesos ? accesosHTML() : ''}${avisoMaqModalHTML()}${avisoHoyModalHTML()}`;
+    ${modalId !== undefined ? modalHTML() : ''}${showCfg ? cfgHTML() : ''}${showSync ? syncHTML() : ''}${showAccesos ? accesosHTML() : ''}${avisoMaqModalHTML()}${avisoHoyModalHTML()}${avisoMuestrasModalHTML_()}`;
             const _newBoard = document.querySelector('.board');
             if (_newBoard) _newBoard.scrollLeft = _scrollLeft;
         }
@@ -3764,6 +4107,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
       <button onclick="salir_()" title="Sesión: ${e(_usuario.email || '')} — clic para cerrar sesión" style="padding:5px 10px;border-radius:8px;border:1px solid #334155;background:transparent;color:#94a3b8;font-size:11px;cursor:pointer;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis">👤 ${e((_usuario.email || '').split('@')[0])}</button>`
                     : `<button onclick="entrarConGoogle_()" title="Pronto la app va a pedir cuenta de Google. Entra ya para no quedarte fuera" style="padding:5px 10px;border-radius:8px;border:1px solid #92400e;background:#2a1a05;color:#f59e0b;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap">🔒 Entrar con Google</button>`}
       ${esJefe_() && alertasPapelActivas_().length ? `<button onclick="setV('inventario')" title="Órdenes grandes o papel por acabarse" style="padding:5px 10px;border-radius:8px;border:1px solid #b45309;background:#2a1a05;color:#fbbf24;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap;animation:pulse 2s infinite">📄 Pedir papel (${alertasPapelActivas_().length})</button>` : ''}
+      ${esJefe_() && (() => { const n = muestrasActivas_().filter(o => { const x = semaforoMuestra_(o); return x && x.st === 'tarde'; }).length; return n ? `<button onclick="setV('muestras2d')" title="Muestras que ya pasaron sus 2 días hábiles" style="padding:5px 10px;border-radius:8px;border:1px solid #7f1d1d;background:#2d0a0a;color:#f87171;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap">⏰ Muestras tarde (${n})</button>` : ''; })()}
       ${esJefe_() && porSacar_().length ? `<button onclick="setV('sacar')" title="Piezas cuya orden ya está en Empacado" style="padding:5px 10px;border-radius:8px;border:1px solid #166534;background:#0a1f0a;color:#4ade80;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap">🧹 Por sacar (${porSacar_().length})</button>` : ''}
       ${esJefe_() ? `<button class="btn btn-p" onclick="openNew()" style="white-space:nowrap">+ Nueva Orden</button>` : ''}
     </div>`;
@@ -5451,6 +5795,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         ${tipoBadge}
         ${timerBadge}
         ${o.urgente ? `<span class="badge" style="background:#ef444433;color:#ef4444">⚡</span>` : ''}
+        ${o._isMuestra ? muestraBadge_(o) : ''}
         ${o.piezasDanadas > 0 ? `<span class="badge" style="background:#7f1d1d;color:#fca5a5" title="Piezas dañadas, necesitan reposición">🔧 ${o.piezasDanadas}</span>` : ''}
         ${o.esperandoPieza ? `<span class="badge" style="background:#78350f;color:#fcd34d" title="Esperando ${o.esperandoPieza === 'portada' ? 'portada' : 'interior'}">⏳ ${o.esperandoPieza === 'portada' ? 'Portada' : 'Interior'}</span>` : ''}
       </div>
@@ -6184,6 +6529,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         <div style="background:#0f172a;border-radius:10px;padding:4px;display:flex;gap:2px">
           <button style="${ts('gantt')}" onclick="setTVSub('gantt')">📊 Gantt</button>
           <button style="${ts('kanban')}" onclick="setTVSub('kanban')">🗂 Kanban</button>
+          <button style="${ts('ranking')}" onclick="setTVSub('ranking')">🏆 Ranking</button>
         </div>
         ${tvSub === 'gantt' ? `
         <div style="background:#0f172a;border-radius:9px;padding:3px;display:flex;gap:1px" title="Dividir el Gantt por fase">
@@ -6202,7 +6548,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
         <button class="btn btn-g btn-sm" onclick="exitTV()">✕ Salir</button>
       </div>
     </div>
-    ${tvSub === 'gantt' ? ganttHTML() : tvKanbanHTML()}
+    ${tvSub === 'gantt' ? ganttHTML() : tvSub === 'ranking' ? rankingHTML_(true) : tvKanbanHTML()}
   </div>`;
         }
         function setGanttFase_(f) { ganttFase = f; render(); }
@@ -7220,7 +7566,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             return MAQUINAS.some(m => m.fisica && conCodigo.has(m.fisica) && (m.steps.includes(st) || (st === 'ci' && m.steps.includes('cp'))));
         }
         // v9.59: cierra un timer y guarda su tiempo (statsHistory + tiemposReales de la orden).
-        function registrarTiempo_(idx, tm, fromEtapa, procLabel) {
+        function registrarTiempo_(idx, tm, fromEtapa, procLabel, extra) {
             const oActual = orders[idx];
             const totalMs = typeof tm === 'number' ? (Date.now() - tm)
                 : tm.paused ? tm.acc : tm.acc + (Date.now() - tm.start);
@@ -7233,7 +7579,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             tiempos.push({ etapa: fromEtapa, label: procLabel, mins, ts, maquinaFisica, persona });
             orders[idx] = { ...orders[idx], tiemposReales: tiempos };
             if (oActual._prueba) { showToast('🧪 Prueba: ' + procLabel + ' ' + mStr(mins) + (maquinaFisica ? ' · ' + maquinaFisica : '') + (persona ? ' · 👤 ' + persona : '') + ' (no cuenta en estadísticas)', 6000); return; }
-            agregarStat_({ ordId: oActual.id, titulo: oActual.titulo || oActual.baseTitulo || oActual.id, etapa: fromEtapa, label: procLabel, mins, cantidad: oActual.cantidad || 0, hojas: oActual.tabloidesSrc || 0, paginas: oActual.paginas || 0, gramaje: oActual.gramaje || '', tipoInteriores: oActual.tipoInteriores || '', tamano: oActual.tamano || '', maquina: oActual.maquina || '', maquinaFisica, persona, ts });
+            agregarStat_({ ordId: oActual.id, titulo: oActual.titulo || oActual.baseTitulo || oActual.id, etapa: fromEtapa, label: procLabel, mins, cantidad: oActual.cantidad || 0, hojas: oActual.tabloidesSrc || 0, paginas: oActual.paginas || 0, gramaje: oActual.gramaje || '', tipoInteriores: oActual.tipoInteriores || '', tamano: oActual.tamano || '', maquina: oActual.maquina || '', maquinaFisica, persona, ts, ...(extra || {}) });
             statsHistory = trimByAge(statsHistory, cfg.retencionStatsMeses);
             autoCalibrate();
         }
@@ -7258,6 +7604,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             if ((_cod = codigoDe_(PIEZAS_SCAN_CODES))) return sumarPiezasEmpaque_(PIEZAS_SCAN_CODES[_cod], silent);
             // ── -1c. Códigos genéricos de inventario de tóner ──
             if ((_cod = codigoDe_(TONER_SCAN_CODES))) { const t = TONER_SCAN_CODES[_cod]; return ajustarToner_(t.key, t.delta, silent); }
+            { const _mp = raw2.match(/^[A-Z]?(PAP\d{2,3})([+-])$/); if (_mp) return escaneoPapel_(_mp[1], _mp[2], silent); } // v9.99: papel
             // ── -1d. Códigos de reposición / esperando portada-interior ──
             if ((_cod = codigoDe_(REP_SCAN_CODES))) return sumarReposicion_(REP_SCAN_CODES[_cod], silent);
             if ((_cod = codigoDe_(ESPERA_SCAN_CODES))) return marcarEspera_(ESPERA_SCAN_CODES[_cod], silent);
@@ -7440,6 +7787,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                     const timerKey = o.id + (proc ? '_' + proc.pre : '') + sufEsc_();
                     const ex = _scanTimers[timerKey];
                     if (!ex) {
+                        if (proc && proc.etapa) cerrarTimersPrevios_(o, timerKey, proc.etapa, silent); // v9.99
                         // Primera vez: inicia timer y mueve a la etapa
                         // Máquina/persona activas al INICIAR — son las que de verdad hicieron el
                         // trabajo (si alguien cambia de contexto antes del "Pasa", no se pierde).
