@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v10.00';
+        const APP_VERSION = 'v10.01';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -2407,7 +2407,9 @@
             if (order.tipo === 'union_result' && order.grupoId) {
                 const it = encodeURIComponent(String(order.grupoId).trim());
                 if (toEtapa === 'empaque') {
-                    fetchOrWarn_(scriptURL('action=moverAempacado&item=' + it), order, 'mover a Empaque');
+                    // v10.01 (Kevin 23-dic): llegar a Empaque = "por empacar" — la fila se queda en Acabado org (etapa_actual=empaque)
+                    // y la tarjeta sigue en el tablero; se empaca (y pasa a la hoja Empacado) hasta que la escanean en la mesa de empaque (→ Lista).
+                    fetchOrWarn_(scriptURL('action=updateEtapa&item=' + it + '&etapa=empaque'), order, 'mover a Empaque');
                 } else if (toEtapa === 'listo') {
                     fetchOrWarn_(scriptURL('action=marcarListo&item=' + it + '&hoja=acabados'), order, 'marcar Lista');
                 } else if (isAcabEtapa(toEtapa)) {
@@ -2431,8 +2433,9 @@
                 return;
             }
             // Llega a Empaque → mover fila de Acabado org a Empacado
-            if (toEtapa === 'empaque') {
-                fetchOrWarn_(scriptURL('action=moverAempacado&item=' + encodeURIComponent(item)), order, 'mover a Empaque');
+            if (toEtapa === 'empaque') { // v10.01: se queda en la hoja hasta que se empaque (escaneo en la mesa → Lista)
+                if (hoja === 'acabados') fetchOrWarn_(scriptURL('action=updateEtapa&item=' + encodeURIComponent(item) + '&etapa=empaque'), order, 'mover a Empaque');
+                else fetchOrWarn_(scriptURL('action=moverAempacado&item=' + encodeURIComponent(item)), order, 'mover a Empaque');
                 return;
             }
             // Llega a Listo → eliminar de Acabado org / Empacado
@@ -3506,10 +3509,13 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             if (m) return m.ordId.replace(/-.*/, '') + (m.to === 'listo' ? ' ya se marcó Lista' : ' ya se mandó a Empaque') + ' (' + fCorta_(m.ts) + ')';
             return null;
         }
+        // v10.01: NO sugerir piezas que siguen en Impresión ni items de 7+ dígitos (30089.14 = producción nueva sobre un
+        // número de orden viejo: su "30089" en la hoja Empacado era de la muestra/producción anterior — se sacó por error 21-dic).
+        function elegibleSacar_(o) { return o && o.etapa !== 'impresion' && String(o.id).replace(/-.*/, '').replace(/\D/g, '').length === 6; }
         function porSacar_() {
             if (Date.now() - _psCache.t < 1500) return _psCache.v;
             const um = ultMovs_(), g = {}, out = [];
-            piezasActivas_().forEach(o => { const b = baseOrden_(o); if (b.length === 5) (g[b] = g[b] || []).push(o); });
+            piezasActivas_().filter(elegibleSacar_).forEach(o => { const b = baseOrden_(o); if (b.length === 5) (g[b] = g[b] || []).push(o); });
             Object.entries(g).forEach(([b, ps]) => {
                 const ids = ps.map(p => p.id);
                 const ult = ps.map(p => um[p.id]).filter(Boolean).sort((a, c) => c.ts - a.ts)[0];
@@ -3528,7 +3534,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             _revisandoSueltas = true;
             try {
                 const um = ultMovs_();
-                const bases = [...new Set(piezasActivas_().filter(o => { const m = um[o.id]; return !m || Date.now() - m.ts > 24 * 3600e3; }).map(baseOrden_))].filter(b => b.length === 5);
+                const bases = [...new Set(piezasActivas_().filter(elegibleSacar_).filter(o => { const m = um[o.id]; return !m || Date.now() - m.ts > 24 * 3600e3; }).map(baseOrden_))].filter(b => b.length === 5);
                 const dg = x => String(x || '').replace(/\D/g, '');
                 let cambio = false;
                 for (const b of bases) {
