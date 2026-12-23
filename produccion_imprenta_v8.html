@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v10.01';
+        const APP_VERSION = 'v10.02';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -2756,7 +2756,7 @@
                 await saveBoard();
                 recordSyncSuccess_();
                 try { revisarAlertasPapel_(); } catch (err) { console.error(err); }
-                try { revisarSueltas_(); } catch (err) { console.error(err); }
+                // v10.02: 🧹 Por sacar quitado de la app (Kevin 23-dic: las piezas sueltas las revisa y saca Claude a mano)
                 warnings.forEach(w => recordSyncFail_('sync parcial: ' + w.substring(0, 60)));
 
                 const ahora = new Date().toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
@@ -3293,7 +3293,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             const mTarde = muestrasActivas_().filter(o => { const x = semaforoMuestra_(o); return x && x.st !== 'ok'; }).length;
             return [
                 ['§', 'HOY'],
-                ['resumen', '🏠', 'Resumen'], ['sacar', '🧹', 'Por sacar / Atrasadas', porSacar_().length], ['muestras2d', '⏰', 'Muestras (2 días)', mTarde],
+                ['resumen', '🏠', 'Resumen'], ['muestras2d', '⏰', 'Muestras (2 días)', mTarde],
                 ['§', 'PRODUCCIÓN'],
                 ['kanban', '🗂', 'Tablero'], ['sigue', '📋', 'Qué sigue'], ['preprensa', '🧩', 'Preprensa'], ['maquinas', '🔧', 'Máquinas'], ['salida', '📦', 'Salida del día'],
                 ['§', 'EQUIPO'],
@@ -4142,7 +4142,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                     : `<button onclick="entrarConGoogle_()" title="Pronto la app va a pedir cuenta de Google. Entra ya para no quedarte fuera" style="padding:5px 10px;border-radius:8px;border:1px solid #92400e;background:#2a1a05;color:#f59e0b;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap">🔒 Entrar con Google</button>`}
       ${esJefe_() && alertasPapelActivas_().length ? `<button onclick="setV('inventario')" title="Órdenes grandes o papel por acabarse" style="padding:5px 10px;border-radius:8px;border:1px solid #b45309;background:#2a1a05;color:#fbbf24;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap;animation:pulse 2s infinite">📄 Pedir papel (${alertasPapelActivas_().length})</button>` : ''}
       ${esJefe_() && (() => { const n = muestrasActivas_().filter(o => { const x = semaforoMuestra_(o); return x && x.st === 'tarde'; }).length; return n ? `<button onclick="setV('muestras2d')" title="Muestras que ya pasaron sus 2 días hábiles" style="padding:5px 10px;border-radius:8px;border:1px solid #7f1d1d;background:#2d0a0a;color:#f87171;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap">⏰ Muestras tarde (${n})</button>` : ''; })()}
-      ${esJefe_() && porSacar_().length ? `<button onclick="setV('sacar')" title="Piezas cuya orden ya está en Empacado" style="padding:5px 10px;border-radius:8px;border:1px solid #166534;background:#0a1f0a;color:#4ade80;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap">🧹 Por sacar (${porSacar_().length})</button>` : ''}
+      ${false && porSacar_().length ? `<button onclick="setV('sacar')" title="Piezas cuya orden ya está en Empacado" style="padding:5px 10px;border-radius:8px;border:1px solid #166534;background:#0a1f0a;color:#4ade80;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap">🧹 Por sacar (${porSacar_().length})</button>` : ''}
       ${esJefe_() ? `<button class="btn btn-p" onclick="openNew()" style="white-space:nowrap">+ Nueva Orden</button>` : ''}
     </div>`;
         }
