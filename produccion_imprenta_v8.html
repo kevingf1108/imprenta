@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v9.99';
+        const APP_VERSION = 'v10.00';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -1325,7 +1325,7 @@
             const finishMin = scheduleMachines(orders, cfg).finishMin;
             const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
             const etapaInfo = [...ETAPAS, ...ACAB_STEPS];
-            return active.map(o => {
+            const lista = active.map(o => {
                 // Para órdenes de sheets, mapImpRow()/mapAcabRow() rescriben fechaCreacion a
                 // "hoy" en CADA sync — no sirve como ancla. Usamos primerVistoLive (congelada
                 // en runSync, igual que etaPredicha) en su lugar. Las manuales sí traen una
@@ -1343,6 +1343,24 @@
                     diasTranscurridos, diasRestantes, etaEstimada: eta ? ymdLocal(eta) : ''
                 };
             });
+            // v10.00: las que ya se fueron a Empacado o salieron (últimos 30 días) también van, para que el bot
+            // de Slack diga "ya está en Empacado" en vez de "no existe" (caso 30519, 23-dic: su fila ya se había
+            // movido a la hoja Empacado y desapareció del tablero).
+            const ya = new Set(active.map(o => o.id)), ult = {}, desde = Date.now() - 30 * 864e5;
+            moveLog.forEach(m => {
+                if (!m || !m.ordId || ya.has(m.ordId) || !(m.ts > desde)) return;
+                if (!ult[m.ordId] || m.ts > ult[m.ordId].ts) ult[m.ordId] = m;
+            });
+            Object.values(ult).filter(m => m.to === 'empaque' || m.to === 'listo').forEach(m => {
+                const f = new Date(m.ts);
+                const fs = f.toLocaleDateString('es', { day: 'numeric', month: 'short' }) + ' ' + f.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
+                lista.push({
+                    id: m.ordId, titulo: m.titulo || m.ordId, cliente: '', cantidad: 0, etapa: m.to,
+                    etapaLabel: m.to === 'empaque' ? 'YA ESTÁ EN EMPACADO (desde ' + fs + (m.persona ? ', la pasó ' + m.persona : '') + ')' : 'YA SALIÓ / TERMINADA (' + fs + ')',
+                    diasTranscurridos: 0, diasRestantes: 0, etaEstimada: ''
+                });
+            });
+            return lista;
         }
         // Pasos que puede necesitar una orden nueva hipotética con flujo 'normal' (ver
         // rama NORMAL de calcT) — usados para publicar cuándo se desocupa cada uno.
@@ -1488,6 +1506,10 @@
             if (!from || !to || from === to) return;
             if (from === 'impresion') try { descontarPapelOrden_(o); } catch (err) { console.error(err); }
             agregarMove_({ ordId: o.id, titulo: o.titulo || o.baseTitulo || o.id, from, to, mecanismo, ts: Date.now(), ...(o._isMuestra && o._ingreso ? { ingreso: o._ingreso } : {}), ...(extra || {}) });
+            if (o._isMuestra && to === 'acab_te') setTimeout(() => { // v10.00: muestra en Termo = lista
+                const x = orders.find(y => y.id === o.id);
+                if (x && x.etapa === 'acab_te') { sacarOrdenLista_(x, 'muestra-termo'); saveS(); render(); showToast('✅ Muestra ' + x.id.replace(/-M$/, '') + ' en Termo → lista', 3500); }
+            }, 1200);
         }
         // v9.94: cada movimiento / tiempo se guarda con su propia clave (push) — ninguna compu con copia vieja lo puede borrar.
         const limpiarUndef_ = o => JSON.parse(JSON.stringify(o));
@@ -2706,6 +2728,12 @@
                     // primerVistoLive: mismo criterio, para saber "cuántos días lleva" una orden
                     // de sheets (que no tiene fechaCreacion) sin tener que adivinarlo cada vez.
                     if (local && local.primerVistoLive) result = { ...result, primerVistoLive: local.primerVistoLive };
+                    // v10.00 (Kevin 23-dic): toda muestra que llega a Termo YA ESTÁ LISTA — sale del tablero y se marca procesada en la hoja.
+                    if (result._isMuestra && result.etapa === 'acab_te' && !result._merged) {
+                        result = { ...result, etapa: 'listo', _sacada: true };
+                        if (etapaMap[o.id]) delete etapaMap[o.id];
+                        if (!_sacadaAvisada.has(o.id)) { _sacadaAvisada.add(o.id); callScript(result, 'listo', 'acab_te'); }
+                    }
                     return result;
                 })];
                 // Congelar la primera predicción del motor para cada orden nueva/activa que
