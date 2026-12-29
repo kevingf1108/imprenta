@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v10.02';
+        const APP_VERSION = 'v10.03';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -7897,6 +7897,19 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                     orders[idx] = { ...orders[idx], etapa: proc.etapa };
                     etapaMap[o.id] = proc.etapa;
                     logMove(o, o.etapa, proc.etapa, 'escaneo', ctxPasa);
+                    // v10.03 (Kevin 28-dic): la P del código de EMPAQUE escaneada en otra estación (Guillotina, Plastificado,
+                    // Mesa de Trabajo, Impresión…) sobre una tarjeta que NO estaba en Empaque la brincaba a Empaque Y a Lista
+                    // en el mismo escaneo (128 veces desde el 24-dic) → salían del tablero piezas que seguían en proceso.
+                    // Ahora solo llega a Empaque (por empacar); se marca Lista hasta que la escanean en una Mesa de Empaque.
+                    if (proc.etapa === 'empaque' && !/Empaque/i.test(_maquinaActual || '')) {
+                        if (tmCtx) setTimer_(timerKey, null);
+                        orders[idx] = { ...orders[idx], piezasEmpacadas: 0 };
+                        _ordenContandoId = o.id; saveContando_();
+                        callScript(orders[idx], 'empaque', o.etapa);
+                        seguirHermano_(o.id, 'empaque');
+                        movedLabels.push('📦 Empaque (por empacar)');
+                        return;
+                    }
                 }
                 const oActual = orders[idx];
                 const flow = [ETAPAS[0], ...getAcabFlow(oActual).map(sid => ACAB_STEPS.find(s => s.id === sid)).filter(Boolean), ETAPAS[1], ETAPAS[2]];
