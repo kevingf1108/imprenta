@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v10.03';
+        const APP_VERSION = 'v10.04';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -7791,6 +7791,16 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             if (!proc && !_maquinaActual && matches[0]._prueba && (isInicio || isPaso)) {
                 proc = SCAN_PROC.find(p => p.etapa === 'impresion'); matches = [matches[0]];
             }
+            // v10.04 (Kevin 30-dic): Impresión NO puede escanear el código de Empaque — ni desde un escáner de impresión
+            // (sin máquina) ni sobre una pieza que sigue en Impresión y todavía lleva acabados. Se rechaza sin mover nada.
+            if (proc && proc.etapa === 'empaque' && !/Empaque/i.test(_maquinaActual || '')
+                && (!_maquinaActual || matches.some(o => o.etapa === 'impresion' && getAcabFlow(o).length))) {
+                if (!silent) {
+                    showToast('⛔ Ese es el código de EMPAQUE — desde Impresión no se escanea. Escanea el código de IMPRESIÓN (I al empezar, P al terminar); la pieza pasa sola a Acabados.', 9000);
+                    showScanFlash(matches[0].titulo, '⛔ Código de Empaque: no aquí', '#ef4444');
+                }
+                return false;
+            }
             const procLabel = proc ? proc.label : (ACAB_STEPS.find(s => s.id === matches[0].etapa)?.label || matches[0].etapa);
 
             // Marca esta orden como la última escaneada con éxito — los códigos de
@@ -7997,6 +8007,7 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
                     showToast(`⚠️ ${_maqEquivocada} no hace ${procLabel} — la orden avanzó pero el tiempo NO se guardó. Escanea la máquina correcta antes de "Inicia".`, 9000);
                     showScanFlash(matches[0].titulo, '⚠️ ' + nextLbl + ' (máquina equivocada, sin tiempo)', '#ef4444');
                 } else if (_faltoInicio) {
+                    avisoSinI_(procLabel, _personaQueSalio);
                     showToast('⚠️ ' + matches.map(o => o.titulo.substring(0, 15)).join(', ') + ' → ' + nextLbl + ' — SIN tiempo registrado, faltó escanear "Inicia" al llegar a ' + procLabel, 6000);
                     showScanFlash(matches[0].titulo, '⚠️ ' + nextLbl + ' (sin tiempo)' + (matches.length > 1 ? ' ×' + matches.length : ''), '#ef4444');
                 } else {
@@ -8118,6 +8129,29 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             showToast('🖨️ Máquina registrada: ' + clean);
         }
 
+        // v10.04 (Kevin 30-dic): aviso FUERTE cuando escanean la P sin la I (solo 32-58% de los trabajos tienen tiempo).
+        // Pantalla roja completa ~7 s con sonido; se cierra tocándola. La orden sí avanza, pero ese paso queda sin tiempo.
+        function avisoSinI_(paso, persona) {
+            let el = document.getElementById('aviso-sin-i');
+            if (!el) {
+                el = document.createElement('div'); el.id = 'aviso-sin-i';
+                el.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(185,28,28,.96);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;font-family:inherit;cursor:pointer';
+                el.onclick = () => { el.style.display = 'none'; };
+                document.body.appendChild(el);
+            }
+            el.innerHTML = '<div style="font-size:72px;line-height:1">⏱️❌</div>'
+                + '<div style="font-size:40px;font-weight:800;margin:14px 0 8px">FALTÓ LA  I</div>'
+                + '<div style="font-size:22px;max-width:640px">' + (persona ? e(persona) + ': ' : '') + 'en <b>' + e(paso || '') + '</b> no escaneaste la <b>I</b> al EMPEZAR — este trabajo quedó SIN TIEMPO.</div>'
+                + '<div style="font-size:20px;margin-top:14px;opacity:.9">La próxima: <b>I</b> al empezar y <b>P</b> al terminar.</div>'
+                + '<div style="font-size:14px;margin-top:22px;opacity:.7">(toca para cerrar)</div>';
+            el.style.display = 'flex';
+            clearTimeout(el._to); el._to = setTimeout(() => { el.style.display = 'none'; }, 7000);
+            try {
+                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                [0, .25, .5].forEach(t => { const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'square'; o.frequency.value = 330;
+                    g.gain.value = .15; o.connect(g); g.connect(ctx.destination); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + .18); });
+            } catch (_) { }
+        }
         function showScanFlash(titulo, etapa, color) {
             let el = document.getElementById('scan-flash');
             if (!el) {
