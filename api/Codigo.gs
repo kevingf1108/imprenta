@@ -75,10 +75,12 @@ function recibirEtapa_(p, quien) {
 function consultarOrden_(p) {
   const idDm = texto_(p.idDm || p.id_dm), item = texto_(p.item || p.folio);
   if (!idDm && !item) return { ok: false, error: 'Manda idDm o item', codigo: 400 };
-  const partes = buscar_(idDm, item);
+  const todas = buscar_(idDm, item);
   const hs = fb_('/api/hubspot/' + llave_(idDm || item), 'get');
-  if (!partes.length) return { ok: false, error: 'Orden no encontrada en producción', codigo: 404, hubspot: hs };
-  return { ok: true, orden: resumir_(partes), hubspot: hs };
+  // Muestra y producción comparten el # de item (299241-M vs 299241): se regresan por separado.
+  const partes = filtrarTipo_(todas, 'produccion'), muestra = filtrarTipo_(todas, 'muestra');
+  if (!todas.length) return { ok: false, error: 'Orden no encontrada en producción', codigo: 404, hubspot: hs };
+  return { ok: true, orden: partes.length ? resumir_(partes) : null, muestra: muestra.length ? resumir_(muestra) : null, hubspot: hs };
 }
 
 function consultarOrdenes_(p) {
@@ -86,12 +88,15 @@ function consultarOrdenes_(p) {
   let desde = p.desde ? (isNaN(+p.desde) ? Date.parse(p.desde) : +p.desde) : 0;
   if (isNaN(desde)) return { ok: false, error: 'desde inválido (usa fecha ISO o milisegundos)', codigo: 400 };
   const soloActivas = String(p.soloActivas || p.activas || '') === 'true';
+  const tipo = texto_(p.tipo).toLowerCase(); // 'muestra' | 'produccion' | '' (todas)
+  if (tipo && tipo !== 'muestra' && tipo !== 'produccion') return { ok: false, error: 'tipo inválido (muestra | produccion)', codigo: 400 };
   // Agrupa las tarjetas (interior/portada/etc.) del mismo pedido.
   const grupos = {};
   Object.keys(todo).forEach(k => {
     const t = todo[k];
     if (!t) return;
-    const g = t.idDm || t.grupo || t.id;
+    if (tipo && tipoDe_(t) !== tipo) return;
+    const g = (t.idDm || t.grupo || t.id) + '|' + tipoDe_(t); // la muestra nunca se junta con su producción
     (grupos[g] = grupos[g] || []).push(t);
   });
   let lista = Object.keys(grupos).map(g => resumir_(grupos[g]))
@@ -106,8 +111,12 @@ function buscar_(idDm, item) {
   const todo = fb_('/api/estado', 'get') || {};
   return Object.keys(todo).map(k => todo[k]).filter(t => t &&
     ((idDm && String(t.idDm).toLowerCase() === idDm.toLowerCase()) ||
-     (item && (String(t.grupo) === item || String(t.id) === item))));
+     (item && (String(t.grupo) === item || String(t.id) === item || String(t.grupo) === item + '-M'))));
 }
+
+// Tarjetas publicadas antes de v10.05 no traen "tipo": se deduce del id (-M = muestra).
+function tipoDe_(t) { return t.tipo || (/-M$/.test(String(t.grupo || t.id)) ? 'muestra' : 'produccion'); }
+function filtrarTipo_(partes, tipo) { return partes.filter(t => tipoDe_(t) === tipo); }
 
 const ORDEN_FASE = { impresion: 0, acabados: 1, empaque: 2, listo: 3 };
 
@@ -119,7 +128,8 @@ function resumir_(partes) {
   const listo = partes.every(t => t.listo);
   const enTiempo = partes.some(t => t.enTiempo === false) ? false : partes.every(t => t.enTiempo === true) ? true : null;
   return {
-    idDm: atras.idDm || '', item: atras.grupo, titulo: atras.titulo, cliente: atras.cliente, cantidad: atras.cantidad,
+    idDm: atras.idDm || '', item: String(atras.grupo).replace(/-M$/, ''),
+    tipo: tipoDe_(atras), tipoMuestra: atras.tipoMuestra || '', titulo: atras.titulo, cliente: atras.cliente, cantidad: atras.cantidad,
     urgente: partes.some(t => t.urgente),
     fase: listo ? 'listo' : atras.fase, etapa: listo ? 'listo' : atras.etapa, etapaLabel: listo ? 'Listo' : atras.etapaLabel,
     fechaEntrega: atras.fechaEntrega, fechaCompromiso: atras.fechaCompromiso,
@@ -140,7 +150,9 @@ const PROPIEDADES = {
     '(otras)': 'Cualquier otro campo que mande Zapier se guarda en "propiedades"'
   },
   salida_hacia_hubspot: {
-    idDm: 'ID de Docket Manager', item: 'Número de item/folio',
+    idDm: 'ID de Docket Manager', item: 'Número de item/folio (sin -M; la muestra y su producción tienen el mismo)',
+    tipo: 'muestra | produccion — en /ordenes se filtra con ?tipo=muestra o ?tipo=produccion; /orden regresa "orden" (producción) y "muestra" por separado',
+    tipoMuestra: 'Solo muestras: 1ra Muestra, 2da Muestra, etc.',
     titulo: 'Título del trabajo', cliente: 'Cliente', cantidad: 'Cantidad',
     urgente: 'true si es urgente',
     fase: 'impresion | acabados | empaque | listo',

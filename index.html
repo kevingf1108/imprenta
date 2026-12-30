@@ -626,7 +626,7 @@
     <script>
         'use strict';
         // ── Auto-actualización ───────────────────────────────
-        const APP_VERSION = 'v10.04';
+        const APP_VERSION = 'v10.05';
         let _pendingReload = false;
         // Cuántos guardados a Firebase (saveS/saveBoard) siguen en vuelo — si la recarga
         // automática le gana la carrera a un guardado (ej. justo al marcar una orden como
@@ -1417,7 +1417,9 @@
                 titulo: o.titulo || o.baseTitulo || String(o.id), cliente: o.cliente || '', cantidad: +o.cantidad || 0,
                 urgente: !!o.urgente, fase: faseDe_(o.etapa), etapa: o.etapa || '', etapaLabel: info ? info.label : (o.etapa || ''),
                 fechaEntrega: o.fechaLimite || '', fechaCompromiso: comp, etaEstimada: etaYmd,
-                enTiempo: listo ? true : (etaYmd && comp ? etaYmd <= comp : null), listo
+                enTiempo: listo ? true : (etaYmd && comp ? etaYmd <= comp : null), listo,
+                // v10.05 (HubSpot): muestra vs producción — la muestra comparte el # de item con su producción (299241-M vs 299241)
+                tipo: o._isMuestra ? 'muestra' : 'produccion', tipoMuestra: o._isMuestra ? (o.tipoMuestra || '') : ''
             };
         }
         function publicarEstadoApi_() {
@@ -2356,7 +2358,7 @@
                 urgente: urg.toLowerCase().includes('urgente'),
                 notas: notas.substring(0, 120), perforado: /perforad/i.test(acab),
                 _fromSheets: true,
-                _isMuestra: true, idDm, _ingreso,
+                _isMuestra: true, idDm, _ingreso, tipoMuestra: col(row, 'type', 'tipo muestra'), // v10.05: 1ra/2da muestra, para la API
                 fechaCreacion: new Date().toISOString().split('T')[0],
             };
         }
