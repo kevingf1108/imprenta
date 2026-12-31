@@ -7618,6 +7618,14 @@ function r(m){return ContentService.createTextOutput(m).setMimeType(ContentServi
             }
 
             matches.forEach(o => {
+                // v10.13 (Kevin): si la pieza se movió por escaneo hace menos de 5 min, no avanza otra vez.
+                const _ultMov = moveLog.find(m => m.ordId === o.id && m.mecanismo === 'escaneo');
+                if (_ultMov && Date.now() - (_ultMov.ts || 0) < 5 * 60 * 1000 && !o._prueba) {
+                    try { _ref.child('dobleEscaneoLog').push({ ts: Date.now(), ordId: o.id, titulo: o.titulo || o.id, etapa: o.etapa, persona: _personaActual || null, esc: _escId || null, maquina: _maquinaActual || null, desdeUltimoMs: Date.now() - (_ultMov.ts || 0) }).catch(() => {}); } catch {}
+                    showToast('⏳ ' + o.id + ' se movió hace menos de 5 minutos. Espera 5 minutos para volver a avanzar.', 8000);
+                    showScanFlash(o.titulo || o.id, '⏳ Espera 5 minutos', '#f59e0b');
+                    return;
+                }
                 const idx = orders.findIndex(x => x.id === o.id);
                 const fromEtapa = orders[idx].etapa;
                 clearOrderTimers(o.id);
